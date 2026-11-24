@@ -12,9 +12,9 @@
 | 4 | 手元のフックから Worker と D1 へ送り、サーバで一覧を描く | この文書 | まだ実装していない |
 | 5 | この repo を Claude Code のプラグインの置き場にして配る | この文書 | まだ実装していない |
 | 6 | 送るのは teamony-labs の repo の作業だけ | この文書 | まだ実装していない |
-| 7 | フックは何も出力せず、待たせず、必ず成功で終わる | この文書 | まだ実装していない |
+| 7 | フックは5つの時点で非同期に送り、何も出力せず、必ず成功で終わる | この文書 | まだ実装していない |
 | 8 | 送る欄と送らない欄 | この文書 | まだ実装していない |
-| 9 | 状態は手元の時刻で一番新しい知らせで決め、古い知らせは断る | この文書 | まだ実装していない |
+| 9 | 状態は手元の時刻で一番新しい知らせで決め、鮮度はサーバの時刻で決める | この文書 | まだ実装していない |
 | 10 | アプリの版はブランチ名から決まった形だけ拾う | この文書 | まだ実装していない |
 | 11 | 一覧は1ページで、30秒ごとに読み直す | この文書 | まだ実装していない |
 | 12 | 見る側は共有パスワード、送る側は共有トークンで守る | この文書 | まだ実装していない |
@@ -28,7 +28,7 @@
 
 オーナーの言葉は「チームメンバーが、どのタスクを、どのブランチで、どのバージョンで AI と進めているかを一覧できるダッシュボードを作りたい。repo は Hono + Cloudflare Workers の雛形がある。仕様から詰めたい。」（2026-11-25）。
 
-モデル: 調べた（規則 5 本・見つけた破れ 0 件。比べた素朴な作りでは 4 本が破れた）
+モデル: 調べた（規則 5 本・見つけた破れ 2 件。2件とも設計を直し、直した設計では破れなし。比べた「届いた順で決める」作りでは 4 本が破れた）
 
 ## 前提
 
@@ -55,7 +55,7 @@
 
 一覧に出すのは、いま動いている Claude Code の作業と、最後の動きから12時間以内の作業である。各行は、人、状態、repo、ブランチ、アプリの版、タスク、道具とモデルの版、最後に動いた時刻を持つ（オーナーが決めた）。
 
-理由: 2026-09-01 以降に組織の repo に残った AI の跡は、Claude の共著がついた commit の57件（Opus 5.5 が52件、Sonnet 5.5 が5件）である。Codex と Cursor の跡は直近に無い。終わった作業を半日残すのは、朝に開いたときに昨夜の作業が空にならないようにするためである。
+理由: 2026-10-01 以降に組織の4つの repo（aws-td、gidoku.com、Sonory、Rain）に入った commit のうち、Claude の共著がついたものは57件（Opus 5.5 が52件、Sonnet 5.5 が5件）で、Codex と Cursor の跡は無い。2026-09-01 以降の PR でも、`codex/` と `cursor/` のブランチは無い。終わった作業を半日残すのは、朝に開いたときに昨夜の作業が空にならないようにするためである。
 
 捨てた案: 動いている作業だけを出す案。PR の題と状態を GitHub から取って添える案は、Workers に GitHub のトークンを持たせる必要があるので次の段に回した。Codex と Cursor への対応、履歴の集計、トークンの量を出す案。
 
@@ -70,8 +70,11 @@
 細部:
 
 - `/` で始まる依頼（スラッシュコマンド）は、最初の1語（例 `/review`）だけを仮のタスクにする。あとで `/` で始まらない依頼が届いたら、そちらに置き換える（Chief Engineer が決めた）。
-- 伏せ字にするのは、次の形に当たる文字列である。`sk-` `ghp_` `gho_` `github_pat_` `xox` `AKIA` で始まる語、`Bearer ` に続く語、英数字と `_-+/=` だけで32字以上続く語。当たった語を `***` に替える（Chief Engineer が決めた）。既製の検出器（secretlint など）は、プラグインに依存を入れる手段が無く、フックの起動が遅くなるので使わない。
+- 1行目は、空白だけの行を飛ばした最初の行である。貼り付けを含む依頼は空行で始まることがあるためである（Chief Engineer が決めた）。
+- 伏せ字にするのは、次の形に当たる文字列である。`sk-` `ghp_` `gho_` `github_pat_` `xox` `AKIA` で始まる語、`Bearer ` に続く語、URL の `://user:pass@` のパスワード、英数字と `_-+/=` だけで32字以上続く語。当たった語を `***` に替える（Chief Engineer が決めた）。既製の検出器（secretlint など）は、プラグインに依存を入れる手段が無く、フックの起動が遅くなるので使わない。
+- 伏せ字は依頼の文の全文に掛け、そのあとで1行目を取り、80字で切る。先に切ると、切り口で短くなった秘密が32字の条件を外れて残るためである（Chief Engineer が決めた）。
 - 80字は文字（コードポイント）で数える。
+- D1 から行を消しても、D1 の Time Travel が過去の状態を無料プランで7日残し、Cloudflare アカウントの管理者は戻せる。これを受け入れるかは「開いている問い」に置いた。
 
 ### 4. 手元のフックから Worker と D1 へ送り、サーバで一覧を描く（2026-11-25）
 
@@ -87,29 +90,35 @@
 
 ### 5. この repo を Claude Code のプラグインの置き場にして配る（2026-11-25）
 
-この repo の直下に `.claude-plugin/marketplace.json` を置き、`plugin/` の下にフックを持つプラグインを置く。各自は Claude Code で `/plugin marketplace add teamony-labs/ai-dashboard` と `/plugin install` を一度打つ。送り先の URL とトークンは、各自の `~/.claude/settings.json` の `env` に `AI_DASHBOARD_URL` と `AI_DASHBOARD_TOKEN` として置く（Chief Engineer が決めた）。
+この repo の直下に `.claude-plugin/marketplace.json`（置き場の名前は `teamony-labs`）を置き、`plugin/` の下にフックを持つプラグイン `ai-dashboard` を置く。各自は Claude Code で `/plugin marketplace add teamony-labs/ai-dashboard` と `/plugin install ai-dashboard@teamony-labs` を一度打ち、`/plugin` の Marketplaces で自動更新を有効にする。送り先の URL とトークンは、各自の `~/.claude/settings.json` の `env` に `AI_DASHBOARD_URL` と `AI_DASHBOARD_TOKEN` として置く（Chief Engineer が決めた）。
 
-理由: プラグインは Claude Code が自分で入れ、更新もする。どの repo で作業しても効き、repo ごとの設定が要らない。
+理由: プラグインは Claude Code が入れる。どの repo で作業しても効き、repo ごとの設定が要らない。private の repo の置き場は各自の git の資格情報で読まれ、3人とも repo を読める。
 
 捨てた案: 各 repo の `.claude/settings.json` にフックを書く案は、repo の数だけ PR が要り、トークンを repo に置く問題が出る。`settings.json` を書き換えるインストール用のスクリプトは、更新の手段が無い。
 
-細部: `env` の値がフックの子プロセスに渡ることを、実装の最初に本物の Claude Code で確かめる。渡らなければ、`~/.config/ai-dashboard/config.json`（mode 600）から読む形に替える。
+細部:
+
+- `plugin.json` と置き場の項目に `version` を書かない。書くと、番号を上げない限り更新が届かない。書かなければ commit を追う。置き場の自動更新は既定で切れているので、README の入れ方に有効にする手順と `gh auth setup-git` を書く。
+- フックは Claude Code の環境を受け継ぐ。`settings.json` の `env` がフックまで届くことを、実装の最初に本物の Claude Code で確かめる。届かなければ、`~/.config/ai-dashboard/config.json`（mode 600）から読む形に替える。
 
 ### 6. 送るのは teamony-labs の repo の作業だけ（2026-11-25）
 
-作業のディレクトリの git の `origin` が `github.com/teamony-labs/` の下を指すときだけ送る。git の repo でないとき、`origin` が無いとき、ほかの持ち主のときは何も送らない。Worker も同じ条件で受け、外れたものを断る（Chief Engineer が決めた）。
+作業のディレクトリの git の `origin` が GitHub の `teamony-labs` の repo を指すときだけ送る。`origin` は `https://github.com/o/r(.git)`、`git@github.com:o/r(.git)`、`ssh://git@github.com/o/r(.git)` のどれも `o/r` の形に直してから比べる。git の repo でないとき、`origin` が無いとき、ほかの持ち主のときは何も送らない。Worker も同じ条件で受け、外れたものを断る（Chief Engineer が決めた）。
 
 理由: 題は「チームの」作業であり、各自の個人の作業の依頼の文を外へ出さないためである。組織の名前は `AI_DASHBOARD_ORG`（既定 `teamony-labs`）で替えられる。
 
-### 7. フックは何も出力せず、待たせず、必ず成功で終わる（2026-11-25）
+### 7. フックは5つの時点で非同期に送り、何も出力せず、必ず成功で終わる（2026-11-25）
 
-フックは `SessionStart`、`UserPromptSubmit`、`Stop`、`SessionEnd` の4つに掛ける。フックは標準出力に何も書かない。送るのは切り離した子プロセスに任せ、フック自身はすぐに終了コード 0 で終わる。子プロセスは2秒で諦め、落ちた知らせを送り直さない（Chief Engineer が決めた）。
+フックは `SessionStart`、`UserPromptSubmit`、`Stop`、`StopFailure`、`SessionEnd` の5つに掛け、`hooks.json` で全部に `"async": true` を付ける。フックは標準出力に何も書かず、送るのを2秒で諦め、必ず終了コード 0 で終わる。落ちた知らせは送り直さない（Chief Engineer が決めた）。
 
-理由: `UserPromptSubmit` のフックが標準出力に書いたものは、Claude への依頼に足される。フックが待てば、打つたびに Claude Code が待たされる。ダッシュボードが落ちても、Claude Code の作業は止めない。
+理由: `UserPromptSubmit` のフックが標準出力に書いたものは、Claude への依頼に足される。`async` でないフックは、打つたびに Claude Code を待たせる。ダッシュボードが落ちても、Claude Code の作業は止めない。`StopFailure` は API エラーで答えが終わったときに来る。これが無いと、その作業が「動いている」のまま残る。
 
-捨てた案: ツールを使うたびに送る案（`PostToolUse`）。「動いている」の確かさは上がるが、送る数が数十倍になる。
+捨てた案: 切り離した子プロセスに送らせる案。`async` があれば要らず、子の出力を向け直し忘れると Claude Code が最大10秒待つ。ツールを使うたびに送る案（`PostToolUse`）は、「動いている」の確かさは上がるが、送る数が数十倍になる。
 
-細部: スクリプトは Node（18 以上の `fetch`）の依存なしの `.mjs` 1本にする。チームの repo は全部 Node を使っている。
+細部:
+
+- スクリプトは Node（18 以上の `fetch`）の依存なしの `.mjs` 1本にする。チームの repo は全部 Node を使っている。
+- Esc で答えを止めたときは、どのフックも来ない。その作業は次の依頼か終わりの知らせまで「動いている」と出て、60分経つと「動いている（60分 知らせなし）」になる（決めたこと 9）。
 
 ### 8. 送る欄と送らない欄（2026-11-25）
 
@@ -118,41 +127,47 @@
 | 欄 | 中身 | 取り方 |
 |---|---|---|
 | `session_id` | Claude Code の作業の ID | フックの入力 |
-| `event` | `start` `prompt` `stop` `end` | フックの種類 |
+| `event` | `start` `compact` `prompt` `stop` `end` | フックの種類。`SessionStart` は `source` が `compact` なら `compact`、ほかは `start`。`StopFailure` は `stop` |
 | `at` | 手元の時刻（ミリ秒） | `Date.now()` |
 | `person` | `{email, name}` | `git config user.email` と `user.name` |
 | `repo` | `teamony-labs/aws-td` の形 | `git remote get-url origin` |
 | `branch` | ブランチ名 | `git rev-parse --abbrev-ref HEAD` |
 | `app_version` | 例 `0.6.25`。無ければ省く | 決めたこと 10 |
-| `tool` / `tool_version` | `claude-code` / `2.1.331` | トランスクリプトの末尾の行の `version` |
-| `model` | 例 `claude-opus-5-5` | トランスクリプトの末尾の `assistant` の行の `message.model` |
+| `tool` / `tool_version` | `claude-code` / `2.1.331` | トランスクリプトを後ろから読み、`version` のある最初の行 |
+| `model` | 例 `claude-opus-5-5` | `SessionStart` の入力の `model`。無ければトランスクリプトを後ろから読み、最初の `assistant` の行の `message.model` |
 | `task` / `task_kind` | 80字までの文 / `real` か `slash` | `prompt` のときだけ。決めたこと 3 |
 
 送らないもの: 作業のディレクトリのパス、トランスクリプト、依頼の文の全文、2つ目以降の依頼の文。
 
-理由: 一覧に出す欄だけを送る。トランスクリプトの形は Claude Code の公式の約束ではないので、`tool_version` と `model` は取れなければ省く。一覧は「?」と出す。
+理由: 一覧に出す欄だけを送る。トランスクリプトの形は Claude Code の公式の約束ではなく、末尾の行に `version` が無いこともある（手元の4本のうち3本）。`SessionStart` の `model` は省かれることがあり、`Stop` の時点のトランスクリプトに最後の答えが書かれている保証も無い。だから `tool_version` と `model` は取れなければ省き、一覧は「?」と出す。新しい作業のモデルは、遅くとも2つ目の知らせで埋まる。
 
-### 9. 状態は手元の時刻で一番新しい知らせで決め、古い知らせは断る（2026-11-25）
+### 9. 状態は手元の時刻で一番新しい知らせで決め、鮮度はサーバの時刻で決める（2026-11-25）
 
-Worker は、知らせが届いた順でなく、手元の時刻 `at` で一番新しい知らせで状態を決める。状態は `start` と `stop` で「入力待ち」、`prompt` で「動いている」、`end` で「終了」になる。タスクは、届いた `real` の依頼のうち `at` が一番古いものの文にする。`at` が今より12時間以上古い知らせは断る。ページは、最後の動き（一番新しい `at`）が12時間より古い行を出さない。1時間ごとの cron が、そういう行を消す（Chief Engineer が決めた）。
+Worker は、知らせが届いた順でなく、手元の時刻 `at` で一番新しい知らせで状態を決める。状態は `start` と `stop` で「入力待ち」、`prompt` で「動いている」、`end` で「終了」になる。`compact`（会話の自動要約）は状態も順も動かさない。タスクは、届いた `real` の依頼のうち `at` が一番古いものの文にする。行の鮮度は、Worker がその行を最後に動かした時刻（サーバの時刻 `seen_at`）で決める。ページは `seen_at` が12時間より古い行を出さず、1時間ごとの cron がそういう行を消す。`at` がサーバの時刻で12時間以上古い知らせは断る（Chief Engineer が決めた）。
 
-理由: フックは知らせごとに別のプロセスから送るので、届く順が入れ替わったり、届かなかったりする。届いた順で決めると、次の4つが破れることをモデルで確かめた。
+理由: フックは知らせごとに別のプロセスから非同期で送るので、届く順が入れ替わったり、届かなかったりする。届いた順で決めると、次の4つが破れることをモデルで確かめた。
 
 - 開いた知らせが依頼の知らせより遅れて届くと、動いている作業が「入力待ち」に戻る。
 - 閉じた知らせのあとに古い知らせが届くと、終わった作業が「入力待ち」に戻る。
 - 2つ目の依頼が先に届くと、タスクが2つ目の依頼になる。
 - 消したあとに古い知らせが届くと、12時間より古い作業が一覧に戻る。
 
+また、自動要約の `SessionStart` を「入力待ち」に数えると、答えている途中の作業が「入力待ち」と出る。自動要約の知らせで順を進めると、それより前の知らせが状態を動かせなくなる。この2つも、推奨の設計の初めの案をモデルで調べて見つけ、直した。鮮度をサーバの時刻で決めるのは、手元の時計がずれていても、動いている作業を消さないためである。
+
 捨てた案: 届いた順で決める案（上の4つが破れる）。手元で番号を振る案は、フックが知らせごとに別のプロセスで、番号を数える置き場が要る。
 
 細部（担当が実装で足す規則。モデルの規則と同じ名前）:
 
-- 「一覧は、Worker が受けた知らせのうち手元の時刻で一番新しいものの状態を出す」（ShowsNewestReceived）
-- 「閉じた知らせが届いたあと、一覧はその作業を『動いている』と出さない」（QuitStaysQuit）
+- 「一覧は、Worker が受けた知らせ（自動要約を除く）のうち手元の時刻で一番新しいものの状態を出す」（ShowsNewestReceived）
+- 「閉じた知らせが届いたあと、それより新しい知らせが届かない限り、一覧はその作業を終了と出す」（QuitStaysQuit）。再開（`resume`）は同じ作業の ID で続くので、再開のあとの知らせで生き返るのは正しい。
 - 「タスクは、届いた順によらず、最初に打った `/` で始まらない依頼である」（TaskIsFirstRequest）
-- 「一覧は、最後の動きが12時間より古い作業を出さない」（ShownIsFresh）
+- 「`/` で始まらない依頼がまだ届いていなければ、タスクは最初のスラッシュコマンドである」（TaskIsFirstSlash）
+- 「一覧は、Worker が12時間より長く動かしていない作業を出さない」（ShownIsFresh）
+- 同じミリ秒の知らせは、`start` < `prompt` < `stop` < `end` の順に新しいとみなす。
+- `branch`、`app_version`、`model`、`tool_version`、`person` の欄は、行が空なら埋め、すでに値があれば一番新しい知らせの値で置き換える。知らせに欄が無いときは今の値を残す。
 - 1件の知らせは、1つの SQL 文（`INSERT … ON CONFLICT DO UPDATE` と、`at` を比べる `CASE`）で行に入れる。読んでから書く2文に分けない。
-- 状態が「動いている」で、最後の動きから60分以上知らせが無い行は、「動いている（60分 知らせなし）」と出す。マシンが落ちたときに `end` が届かないためである。
+- 状態が「動いている」で、`seen_at` から60分以上経った行は、「動いている（60分 知らせなし）」と出す。Esc で止めたときやマシンが落ちたときは、知らせが来ないためである。
+- cron が1時間ごとなので、行が D1 から消えるのは最後の動きから12〜13時間後である。ページには12時間で出なくなる。
 
 ### 10. アプリの版はブランチ名から決まった形だけ拾う（2026-11-25）
 
@@ -162,7 +177,7 @@ Worker は、知らせが届いた順でなく、手元の時刻 `at` で一番�
 
 ### 11. 一覧は1ページで、30秒ごとに読み直す（2026-11-25）
 
-`GET /` が、サーバで描いた日本語の表を返し、`<meta http-equiv="refresh" content="30">` で30秒ごとに読み直す。並びは、状態（動いている、入力待ち、終了の順）、次に最後に動いた時刻の新しい順にする。1人が複数の作業を持てば複数の行になる。モデルは `claude-opus-5-5` を `Opus 5.5` のように縮めて出し、形が分からなければ ID のまま出す。最後に動いた時刻は「3分前」の形で出す（Chief Engineer が決めた）。
+`GET /` が、サーバで描いた日本語の表を返し、`<meta http-equiv="refresh" content="30; url=/?auto=1">` で30秒ごとに読み直す。並びは、状態（動いている、入力待ち、終了の順）、次に最後に動いた時刻の新しい順にする。1人が複数の作業を持てば複数の行になる。モデルは `claude-opus-5-5` を `Opus 5.5` のように縮めて出し、形が分からなければ ID のまま出す。最後に動いた時刻は「3分前」の形で出す（Chief Engineer が決めた）。
 
 理由: 3人の一覧に、ブラウザで動くスクリプトは要らない。雛形の `jsxRenderer` のままで描ける。
 
@@ -188,6 +203,8 @@ Worker は、知らせが届いた順でなく、手元の時刻 `at` で一番�
 
 理由: 価値の仮説を、オーナーが目で読める数で確かめるためである。
 
+細部: 30秒ごとの自動の読み直し（`/?auto=1`）は開かれた数に数えない。数えると、開いたままのタブ1つで毎日「開かれた日」になる。
+
 ### 15. テストは Worker を miniflare の D1 で、フックを node:test で確かめる（2026-11-25）
 
 Worker は vitest と `@cloudflare/vitest-plugin`（aws-td の `log-api` と同じ）で、miniflare の本物の D1 に対して確かめる。フックは `node --test` で、本物の一時的な git の repo、トランスクリプトの見本、知らせを受ける手元の HTTP サーバを使って確かめる。D1 と git は mock に置き換えない（Chief Engineer が決めた）。
@@ -207,17 +224,17 @@ Worker は vitest と `@cloudflare/vitest-plugin`（aws-td の `log-api` と同�
 
 ## 受け入れ条件
 
-継ぎ目は2つにする。Worker は `pnpm test`（vitest と `@cloudflare/vitest-plugin`、miniflare の D1）、フックは `node --test plugin/test/` で確かめる。最後の1つだけ本物の Claude Code で確かめる。
+継ぎ目は2つにする。Worker は `pnpm test`（vitest と `@cloudflare/vitest-plugin`、miniflare の D1）、フックは `node --test plugin/test/` で確かめる。最後の1つだけ本物の Claude Code で確かめる。1〜4 は、決めたこと 9 の規則とモデルの破れの道を、そのまま知らせの並びにしたテストである。
 
-1. 順が入れ替わっても一番新しい状態が出る。`start`、`prompt`、`stop` を `at` の順と逆の順で送ると、`GET /api/sessions` の状態は `stop` の「入力待ち」になる。証拠は `pnpm test` の出力。
-2. 閉じたあとの古い知らせで生き返らない。`end` のあとに、それより古い `at` の `prompt` を送っても、状態は「終了」のまま。証拠は `pnpm test`。
+1. 順が入れ替わっても一番新しい状態が出る。`start`、`prompt`、`stop` を `at` の順と逆の順で送ると、`GET /api/sessions` の状態は「入力待ち」になる。`prompt` のあとに、それより新しい `compact` が先に届き、続いて古い `start` が届いても、最後は「動いている」になる。同じ `at` の `stop` と `end` は、どちらの順で届いても「終了」になる。証拠は `pnpm test` の出力。
+2. 閉じたあとの古い知らせで生き返らない。`end` のあとに、それより古い `at` の `prompt` を送っても「終了」のまま。`end` より新しい `start` と `prompt`（再開）が届けば「動いている」になる。証拠は `pnpm test`。
 3. タスクは最初の依頼である。2つ目の依頼を先に送り、1つ目をあとに送ると、タスクは1つ目の文になる。`/review` のあとに `/` で始まらない依頼が来ると、その文に替わる。証拠は `pnpm test`。
-4. 12時間より古い行は出ず、古い知らせは断られる。時刻を進めて cron の処理を呼ぶと行が消え、`at` が12時間以上古い知らせは行を作らない。証拠は `pnpm test`。
+4. 鮮度。`seen_at` から12時間より古い行は `GET /api/sessions` に出ず、cron の処理を呼ぶと消える。`at` がサーバの時刻で12時間以上古い知らせは行を作らない。`at` がサーバより1時間進んだ知らせも、遅れた知らせも、行を作り一覧に出る。証拠は `pnpm test`。
 5. 守り。トークンの無い `POST /api/events` は 401、パスワードの無い `GET /` は 401、teamony-labs の外の `repo` は 400。証拠は `pnpm test`。
-6. ページ。Basic 認証つきの `GET /` の HTML に、人、状態、repo、ブランチ、アプリの版、タスク、`Opus 5.5` の形のモデル、最後に動いた時刻と、ページの下の2つの数が出る。証拠は `pnpm test`。
-7. フックが送る中身。一時的な git の repo（`origin` が `https://github.com/teamony-labs/x.git`、ブランチ `feat/v0.6.25`）とトランスクリプトの見本で `UserPromptSubmit` の入力を与えると、手元の HTTP サーバが受ける JSON は決めたこと 8 の欄を持つ。`app_version` は `0.6.25`、タスクは80字で切られ、`ghp_` で始まる語は `***` になる。証拠は `node --test plugin/test/` の出力。
-8. フックは邪魔をしない。標準出力は空で、終了コードは 0。送り先が応答しないときも、フックは 500 ミリ秒以内に終わる。`origin` が teamony-labs の外なら何も送らない。証拠は `node --test plugin/test/`。
-9. 本物で通る（`manual`。オーナーが見る）。1台にプラグインを入れ、teamony-labs の repo で Claude Code を開いて依頼を打つ。5秒以内に一覧に行が出て、モデルと Claude Code の版が入る。閉じると「終了」になる。
+6. ページ。Basic 認証つきの `GET /` の HTML に、人、状態、repo、ブランチ、アプリの版、タスク、`Opus 5.5` の形のモデル、最後に動いた時刻と、ページの下の2つの数が出る。`/?auto=1` を開いても、開かれた日の数は増えない。`seen_at` から60分経った「動いている」の行は「60分 知らせなし」と出る。証拠は `pnpm test`。
+7. フックが送る中身。一時的な git の repo（`origin` が `git@github.com:teamony-labs/x.git`、ブランチ `feat/v0.6.25`）とトランスクリプトの見本（末尾の行に `version` が無い）で `UserPromptSubmit` の入力を与えると、手元の HTTP サーバが受ける JSON は決めたこと 8 の欄を持つ。`repo` は `teamony-labs/x`、`app_version` は `0.6.25`、`tool_version` は後ろから探した値になる。空行で始まる依頼では、最初の空でない行がタスクになる。80字の切り口をまたぐ `ghp_` の語も、`://u:pass@` のパスワードも `***` になる。証拠は `node --test plugin/test/` の出力。
+8. フックは邪魔をしない。`plugin/hooks/hooks.json` の5つのフックが全部 `"async": true` を持つ。標準出力は空で、終了コードは 0。送り先が応答しないときも、2.5秒以内に終わる。`origin` が teamony-labs の外なら何も送らない。証拠は `node --test plugin/test/`。
+9. 本物で通る（`manual`。オーナーが見る）。1台にプラグインを入れ、teamony-labs の repo で Claude Code を開いて依頼を打つ。5秒以内に一覧に行が出る。最初の答えが終わってから5秒以内に、モデルと Claude Code の版が入る。閉じると「終了」になる。`settings.json` の `env` がフックに届くことも、ここで確かめる。
 
 ## 価値の仮説
 
@@ -239,13 +256,15 @@ Worker は vitest と `@cloudflare/vitest-plugin`（aws-td の `log-api` と同�
 
 ## 開いている問い
 
-無し。
+1. 消したタスクの文が、D1 の Time Travel で7日戻せることを受け入れるか（決断の種類: 戻せないことと記録の扱い。オーナーが決めた決定 3 の「消す」の意味に関わる）。
 
 ## 出典
 
 - オーナーの発言（2026-11-25）。題の1行と、入口の4問への答え。
 - この repo の雛形（`src/index.tsx`、`src/renderer.tsx`、`wrangler.jsonc`、`package.json`）。
 - teamony-labs/aws-td の `log-api`（`src/index.ts`、`wrangler.jsonc`、`package.json`）と `AGENTS.md` の「ブランチと PR」。
-- teamony-labs の各 repo の 2026-09-01 以降の PR（ブランチ名と作者）と、2026-10-01 以降の commit の共著の行。
+- teamony-labs の各 repo の 2026-09-01 以降の PR（ブランチ名と作者）と、aws-td、gidoku.com、Sonory、Rain の 2026-10-01 以降の commit の共著の行。
 - Claude Code のフックの説明 https://code.claude.com/docs/en/hooks
+- Claude Code のプラグインの置き場の説明 https://code.claude.com/docs/en/plugins/host-marketplace.md
+- Cloudflare D1 の Time Travel の説明 https://developers.cloudflare.com/d1/reference/time-travel/
 - この環境の Claude Code 2.1.331 のトランスクリプトの行（`version`、`gitBranch`、`message.model` の欄があること）。
