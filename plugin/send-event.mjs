@@ -1,0 +1,159 @@
+import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, writeFileSync } from 'node:fs'
+import { isAbsolute, join } from 'node:path'
+
+const events = new Map([
+  ['SessionStart', 'start'],
+  ['UserPromptSubmit', 'prompt'],
+  ['Stop', 'stop'],
+  ['StopFailure', 'stop'],
+  ['SessionEnd', 'end'],
+])
+
+function readTranscript(path, model) {
+  let toolVersion
+  if (typeof path !== 'string') return { model, toolVersion }
+
+  let file
+  try {
+    file = openSync(path, 'r')
+    const stat = fstatSync(file)
+    if (!stat.isFile()) return { model, toolVersion }
+
+    // Keep the leading fragment in bytes until the previous block completes it.
+    let offset = stat.size
+    let fragment = Buffer.alloc(0)
+    while (offset > 0 && (!toolVersion || !model)) {
+      const size = Math.min(offset, 64 * 1024)
+      offset -= size
+      const block = Buffer.allocUnsafe(size)
+      const length = readSync(file, block, 0, size, offset)
+      if (length !== size) break
+      const bytes = Buffer.concat([block, fragment])
+      let end = bytes.length
+      for (let newline = bytes.lastIndexOf(10); end > 0; newline = bytes.lastIndexOf(10, end - 1)) {
+        if (newline < 0 && offset > 0) break
+        try {
+          const entry = JSON.parse(bytes.toString('utf8', newline + 1, end))
+          if (!toolVersion && typeof entry?.version === 'string') toolVersion = entry.version
+          if (!model && entry?.type === 'assistant' && typeof entry.message?.model === 'string') {
+            model = entry.message.model
+          }
+        } catch {
+          // The last line may still be in the course of being written.
+        }
+        if (newline <= 0 || (toolVersion && model)) {
+          end = 0
+          break
+        }
+        end = newline
+      }
+      fragment = bytes.subarray(0, end)
+    }
+  } catch {
+    // Transcript metadata is optional.
+  } finally {
+    if (file !== undefined) closeSync(file)
+  }
+  return { model, toolVersion }
+}
+
+function describeTask(prompt) {
+  if (typeof prompt !== 'string') return {}
+  const redacted = prompt
+    .replace(/(:\/\/[^\s/:@]+:)[^\s/@]+(?=@)/g, '$1***')
+    .replace(/\b(Bearer[ \t]+)\S+/gi, '$1***')
+    .replace(/\b(?:sk-|ghp_|gho_|github_pat_|xox|AKIA)[\w+\/=-]*/g, '***')
+    .replace(/[A-Za-z0-9_+\/=-]{32,}/g, '***')
+  const line = redacted.split(/\r\n?|\n/).map(value => value.trim()).find(Boolean)
+  if (!line) return {}
+  const slash = line.startsWith('/')
+  const title = slash ? line.split(/\s/, 1)[0] : line
+  return { task: Array.from(title).slice(0, 80).join(''), task_kind: slash ? 'slash' : 'real' }
+}
+
+function firstTask(sessionId, prompt) {
+  const directory = process.env.CLAUDE_PLUGIN_DATA
+  if (!directory || !isAbsolute(directory)) return {}
+  const task = describeTask(prompt)
+  if (!task.task_kind) return {}
+
+  const session = createHash('sha256').update(sessionId).digest('hex')
+  const tasks = join(directory, 'sent-tasks')
+  const real = join(tasks, session + '.real')
+  const slash = join(tasks, session + '.slash')
+  try {
+    mkdirSync(tasks, { recursive: true, mode: 0o700 })
+    if (task.task_kind === 'real') {
+      writeFileSync(real, '', { flag: 'wx', mode: 0o600 })
+    } else {
+      if (existsSync(real)) return {}
+      writeFileSync(slash, '', { flag: 'wx', mode: 0o600 })
+      if (existsSync(real)) return {}
+    }
+    return task
+  } catch {
+    // Another hook claimed the task, or local state is unavailable.
+    return {}
+  }
+}
+
+async function sendEvent() {
+  const { AI_DASHBOARD_URL: url, AI_DASHBOARD_TOKEN: token, AI_DASHBOARD_ORG: org = 'teamony-labs' } = process.env
+  if (!url || !token) return
+  const input = JSON.parse(readFileSync(0, 'utf8'))
+  const { hook_event_name: hook, session_id, cwd, transcript_path, prompt, source } = input
+  let event = events.get(hook)
+  if (!event || typeof session_id !== 'string' || !session_id || typeof cwd !== 'string' || !cwd) return
+  if (hook === 'SessionStart' && source === 'compact') event = 'compact'
+  const at = Date.now()
+
+  const git = (...args) => execFileSync('git', args, {
+    cwd,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    timeout: 1000,
+  }).trim()
+  const origin = git('remote', 'get-url', 'origin')
+  const remote = /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([A-Za-z0-9-]+)\/([\w.-]+)$/.exec(origin)
+  if (!remote || remote[1].toLowerCase() !== org.toLowerCase()) return
+  const repoName = remote[2].replace(/\.git$/, '')
+  if (!repoName || repoName === '.' || repoName === '..') return
+  const person = { email: git('config', 'user.email'), name: git('config', 'user.name') }
+  if (!person.email || !person.name) return
+  const branch = git('rev-parse', '--abbrev-ref', 'HEAD')
+  const app_version = /(?:^|[/_-])v(?:er)?(\d+\.\d+(?:\.\d+)?)(?![\d.])/i.exec(branch)?.[1]
+  const task = event === 'prompt' ? firstTask(session_id, prompt) : {}
+  const startModel = hook === 'SessionStart' && typeof input.model === 'string' ? input.model : undefined
+  const { model, toolVersion } = readTranscript(transcript_path, startModel)
+  const body = {
+    session_id,
+    event,
+    at,
+    person,
+    repo: org + '/' + repoName,
+    branch,
+    app_version,
+    tool: 'claude-code',
+    tool_version: toolVersion,
+    model,
+    ...task,
+  }
+
+  const response = await fetch(new URL('/api/events', url), {
+    method: 'POST',
+    headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+    redirect: 'error',
+    signal: AbortSignal.timeout(2000),
+  })
+  await response.body?.cancel()
+}
+
+try {
+  await sendEvent()
+} catch {
+  // A failed notification must never interfere with Claude Code.
+}
+process.exit(0)
