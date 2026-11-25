@@ -62,7 +62,7 @@ function readTranscript(path, model) {
 function describeTask(prompt) {
   if (typeof prompt !== 'string') return {}
   const redacted = prompt
-    .replace(/(:\/\/[^\s/:@]+:)[^\s/@]+(?=@)/g, '$1***')
+    .replace(/(:\/\/[^\s/:@]+:)[^\s/]+(?=@)/g, '$1***')
     .replace(/\b(Bearer[ \t]+)\S+/gi, '$1***')
     .replace(/\b(?:sk-|ghp_|gho_|github_pat_|xox|AKIA)[\w+\/=-]*/g, '***')
     .replace(/[A-Za-z0-9_+\/=-]{32,}/g, '***')
