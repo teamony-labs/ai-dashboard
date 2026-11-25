@@ -1,0 +1,11 @@
+{
+  "name": "teamony-labs",
+  "owner": { "name": "teamony-labs" },
+  "plugins": [
+    {
+      "name": "ai-dashboard",
+      "source": "./plugin",
+      "description": "Send Claude Code work events to the team dashboard."
+    }
+  ]
+}
