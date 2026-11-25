@@ -133,6 +133,19 @@ test('A7 sends only the event fields and redacts before taking 80 code points', 
   assert.equal(requests[3].body.task_kind, 'slash')
 })
 
+test('redacts the whole URL password when it contains @', async t => {
+  const { run, requests } = await fixture(t)
+  for (const [index, [prompt, task]] of [
+    ['See https://u:p@ss@host.test/details', 'See https://u:***@host.test/details'],
+    ['https://u:@lead@@mid@tail@@host.test', 'https://u:***@host.test'],
+    ['postgres://u:a@b@db1,redis://v:c@d@db2/0', 'postgres://u:***@db1,redis://v:***@db2/0'],
+    ['https://u:p@ss@host.test/@scope mail a@b.test', 'https://u:***@host.test/@scope mail a@b.test'],
+  ].entries()) {
+    await run('UserPromptSubmit', { session_id: `at-fixture-${index}`, prompt })
+    assert.equal(requests.at(-1).body.task, task)
+  }
+})
+
 test('A8 registers five async commands and sends each event silently', async t => {
   const manifest = JSON.parse(await readFile(new URL('../hooks/hooks.json', import.meta.url)))
   assert.deepEqual(Object.keys(manifest.hooks).sort(), Object.keys(events).sort())
