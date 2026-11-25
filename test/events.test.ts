@@ -268,6 +268,19 @@ describe('GET /api/sessions', () => {
   })
 })
 
+describe('the task is at most 80 characters (code points)', () => {
+  it('80 code points are accepted, including characters outside the BMP', async () => {
+    const task = '😀'.repeat(40) + 'あ'.repeat(40)
+    await arrive(real(1, task))
+    expect((await session(sid))?.task).toBe(task)
+  })
+
+  it('81 code points -> 400 and no row', async () => {
+    expect((await post(real(1, 'あ'.repeat(81)))).status).toBe(400)
+    expect(await rowsInD1(sid)).toBe(0)
+  })
+})
+
 describe('POST /api/events rejects a malformed body', () => {
   it.each([
     ['not JSON', 'nope'],

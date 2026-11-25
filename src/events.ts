@@ -5,6 +5,9 @@ export type EventKind = (typeof EVENT_KINDS)[number]
 
 export type TaskKind = 'real' | 'slash'
 
+/** Code points. See docs/team-ai-dashboard.md, decision 3. */
+export const TASK_MAX = 80
+
 export type IngestEvent = {
   session_id: string
   event: EventKind
@@ -19,7 +22,7 @@ export type IngestEvent = {
   tool?: string
   tool_version?: string
   model?: string
-  /** Only on `prompt`, and only together with `task_kind`. */
+  /** Only on `prompt`, only together with `task_kind`, at most 80 code points. */
   task?: string
   task_kind?: TaskKind
 }
@@ -89,6 +92,11 @@ export function parseEvent(body: unknown, org: string): ParseResult {
   }
   if (task !== undefined && event !== 'prompt') {
     return { ok: false, error: 'task is only sent with prompt' }
+  }
+  // Decision 3: the hook sends at most 80 code points; refuse anything longer
+  // rather than keep more of the member's request than the spec allows.
+  if (task !== undefined && Array.from(task).length > TASK_MAX) {
+    return { ok: false, error: `task must be at most ${TASK_MAX} characters` }
   }
   out.task = task
   out.task_kind = taskKind
