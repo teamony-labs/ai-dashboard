@@ -1,24 +1,64 @@
-```txt
-npm install
-npm run dev
+# ai-dashboard
+
+チームの3人が、いま AI と進めている作業を1画面で見るダッシュボード。仕様は `docs/team-ai-dashboard.md` にある。
+
+## 開発
+
+```sh
+pnpm install
+pnpm dev    # 手元で Worker を動かす
+pnpm test   # Worker を miniflare の D1 で確かめる
 ```
 
-```txt
-npm run deploy
-```
+## Worker
 
-[For generating/synchronizing types based on your Worker configuration run](https://developers.cloudflare.com/workers/wrangler/commands/#types):
+Worker は Hono で書き、Cloudflare Workers に置く。手元の Claude Code のフックが送る知らせを `POST /api/events` で受け、作業1件を D1 の `sessions` の1行に合わせる。
 
-```txt
-npm run cf-typegen
-```
+| 道 | 守り | すること |
+|---|---|---|
+| `POST /api/events` | `Authorization: Bearer <INGEST_TOKEN>` | 知らせ1件を行に合わせる。トークンが無いか違えば 401。体の形が違うか、`repo` が `AI_DASHBOARD_ORG` の repo でなければ 400。`at` が Worker の時刻で12時間以上古ければ 422 で、行は作らない |
+| `GET /api/sessions` | まだ無い | 12時間以内に動いた行を、動いている、入力待ち、終了の順、次に最後に動いた時刻の新しい順で返す |
+| cron（毎時17分） | — | 12時間より長く動いていない行を消す |
 
-Pass the `CloudflareBindings` as generics when instantiation `Hono`:
+行の合わせ方は `src/sessions.ts` にある。状態は手元の時刻 `at` で一番新しい知らせで決め、鮮度は Worker の時刻 `seen_at` で決める。規則は仕様の決めたこと 9 に書いてある。
 
-```ts
-// src/index.ts
-const app = new Hono<{ Bindings: CloudflareBindings }>()
-```
+### 置き方
+
+D1 の作成、秘密の設定、deploy は、Cloudflare のチームのアカウントに入れる人が手で打つ。
+
+1. D1 を作る。
+
+   ```sh
+   pnpm wrangler login
+   pnpm wrangler d1 create ai-dashboard
+   ```
+
+   出てきた `database_id` を `wrangler.jsonc` の `d1_databases` に足し、PR にする。この ID は秘密ではない。
+
+2. 表を作る。
+
+   ```sh
+   pnpm wrangler d1 migrations apply ai-dashboard --remote
+   ```
+
+   `migrations/` に migration が増えたときも、deploy の前に同じコマンドを打つ。
+
+3. deploy する。
+
+   ```sh
+   pnpm run deploy
+   ```
+
+4. 送る側の共有トークンを秘密に置く。
+
+   ```sh
+   openssl rand -hex 32   # トークンを作る
+   pnpm wrangler secret put INGEST_TOKEN
+   ```
+
+   トークンを置くまで、`POST /api/events` は 500 を返して何も受けない。同じトークンを各自の手元の設定に置く。
+
+組織を替えるときは、`wrangler.jsonc` の `vars` の `AI_DASHBOARD_ORG` を書き換える。
 
 ## Claude Code プラグインの入れ方
 
