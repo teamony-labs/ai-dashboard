@@ -2,5 +2,22 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "ai-dashboard",
   "compatibility_date": "2025-08-03",
-  "main": "./src/index.tsx"
+  // The Vitest integration runs tests inside the Worker and needs node:* modules.
+  "compatibility_flags": ["nodejs_compat"],
+  "main": "./src/index.tsx",
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "ai-dashboard",
+      // Add "database_id" here after `wrangler d1 create ai-dashboard` (see README).
+      "migrations_dir": "migrations"
+    }
+  ],
+  "vars": {
+    "AI_DASHBOARD_ORG": "teamony-labs"
+  },
+  // Hourly: delete rows the Worker has not moved for 12 hours.
+  "triggers": {
+    "crons": ["17 * * * *"]
+  }
 }
