@@ -26,6 +26,8 @@ Worker は Hono で書き、Cloudflare Workers に置く。手元の Claude Code
 
 D1 の作成、秘密の設定、deploy は、Cloudflare のチームのアカウントに入れる人が手で打つ。
 
+`GET /api/sessions` はタスクの文を返す。見る側の守りが入るまでは deploy しない。
+
 1. D1 を作る。
 
    ```sh

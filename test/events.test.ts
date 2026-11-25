@@ -2,6 +2,7 @@
 // run against the real Worker and miniflare's D1. Each case is an arrival order of
 // events whose `at` (the member's clock) says what really happened.
 
+import { createExecutionContext } from 'cloudflare:test'
 import { env } from 'cloudflare:workers'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { HOUR, T0, arrive, permutations, post, rowsInD1, runCron, session, sessions, setNow } from './helpers'
@@ -207,6 +208,19 @@ describe('A5 (sender half): POST /api/events is guarded', () => {
   ])('repo %j outside teamony-labs -> 400', async (repo) => {
     expect((await post({ ...start(1), repo })).status).toBe(400)
     expect(await rowsInD1(sid)).toBe(0)
+  })
+
+  it('without AI_DASHBOARD_ORG the owner defaults to teamony-labs', async () => {
+    const { default: worker } = await import('../src/index')
+    const req = (repo: string) =>
+      new Request('http://worker/api/events', {
+        method: 'POST',
+        headers: { authorization: 'Bearer test-token', 'content-type': 'application/json' },
+        body: JSON.stringify({ ...start(1), repo }),
+      })
+    const noOrg = { ...env, AI_DASHBOARD_ORG: undefined } as unknown as typeof env
+    expect((await worker.fetch(req('someone/x'), noOrg, createExecutionContext())).status).toBe(400)
+    expect((await worker.fetch(req('teamony-labs/x'), noOrg, createExecutionContext())).status).toBe(200)
   })
 
   it('the owner is compared without case', async () => {

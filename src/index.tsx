@@ -8,9 +8,11 @@ export type Bindings = {
   DB: D1Database
   /** Shared token the hooks send as `Authorization: Bearer …`. A Worker secret. */
   INGEST_TOKEN: string
-  /** Only repos of this GitHub owner are accepted. */
-  AI_DASHBOARD_ORG: string
+  /** Only repos of this GitHub owner are accepted. Defaults to teamony-labs. */
+  AI_DASHBOARD_ORG?: string
 }
+
+const DEFAULT_ORG = 'teamony-labs'
 
 type AppEnv = { Bindings: Bindings }
 
@@ -36,7 +38,7 @@ app.post(
     } catch {
       return c.json({ error: 'body must be JSON' }, 400)
     }
-    const parsed = parseEvent(body, c.env.AI_DASHBOARD_ORG)
+    const parsed = parseEvent(body, c.env.AI_DASHBOARD_ORG || DEFAULT_ORG)
     if (!parsed.ok) return c.json({ error: parsed.error }, 400)
     const result = await applyEvent(c.env.DB, parsed.event, Date.now())
     if (result === 'too_old') return c.json({ error: 'at is 12 hours old or older' }, 422)
