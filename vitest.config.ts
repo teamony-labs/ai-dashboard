@@ -13,6 +13,8 @@ export default defineConfig(async () => {
       }),
     ],
     test: {
+      // plugin/test/ is for `node --test`, not for the Workers runtime.
+      include: ['test/**/*.test.ts'],
       setupFiles: ['./test/apply-migrations.ts'],
     },
   }
