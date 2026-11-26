@@ -3,6 +3,11 @@ import { createHash } from 'node:crypto'
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, writeFileSync, writeSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 
+// The whole hook ends within 2.5 seconds from the start of the process, so git and the request share one budget.
+const deadline = 2200
+// Gives up after `limit` milliseconds or at the deadline, whichever is sooner, and never waits without a limit.
+const within = limit => Math.max(1, Math.min(limit, Math.floor(deadline - performance.now())))
+
 const events = new Map([
   ['SessionStart', 'start'],
   ['UserPromptSubmit', 'prompt'],
@@ -126,7 +131,7 @@ async function sendEvent() {
     cwd,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
-    timeout: 1000,
+    timeout: within(1000),
   }).trim()
   step = 'git remote get-url origin の実行'
   const origin = git('remote', 'get-url', 'origin')
@@ -180,7 +185,7 @@ async function sendEvent() {
     headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
     body: JSON.stringify(body),
     redirect: 'error',
-    signal: AbortSignal.timeout(2000),
+    signal: AbortSignal.timeout(within(2000)),
   })
   sent = response.ok
   const result = `${sent ? '送った' : '失敗: 受け付けられなかった'}（応答 ${response.status}）`

@@ -3,7 +3,7 @@ import { execFile, execFileSync } from 'node:child_process'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
@@ -363,6 +363,21 @@ test('S4 ends within 2.5 seconds when the server does not answer', async t => {
   const { stdout, elapsed } = await exec('SessionStart', { source: 'startup' })
   assert.ok(elapsed < 2500, `${elapsed} ms`)
   assert.ok(context(stdout).includes('理由は「送信で例外（TimeoutError）」です。'))
+})
+
+test('S4 ends within 2.5 seconds with a slow git and a server that does not answer', async t => {
+  const { exec, hang } = await fixture(t)
+  hang()
+  const bin = await mkdtemp(join(tmpdir(), 'dashboard-slow-git-'))
+  t.after(() => rm(bin, { recursive: true, force: true }))
+  const git = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim()
+  const PATH = `${bin}${delimiter}${process.env.PATH}`
+  for (const [delay, reason] of [['0.4', /送信で例外（TimeoutError）/], ['0.65', /例外（(?:TimeoutError|Error ETIMEDOUT)）/]]) {
+    await writeFile(join(bin, 'git'), `#!/bin/sh\nsleep ${delay}\nexec "${git}" "$@"\n`, { mode: 0o755 })
+    const { stdout, elapsed } = await exec('SessionStart', { source: 'startup' }, { PATH })
+    assert.ok(elapsed < 2500, `${delay} s: ${elapsed} ms`)
+    assert.match(context(stdout), reason)
+  }
 })
 
 test('S5 is silent outside the org and tells a missing setting inside it', async t => {
