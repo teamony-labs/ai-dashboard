@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, writeFileSync, writeSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 
 const events = new Map([
@@ -99,13 +99,22 @@ function firstTask(sessionId, prompt) {
   }
 }
 
+// Only for the AI_DASHBOARD_DEBUG line, which says where an exception happened.
+let step = '入力の読み取り'
+
+// Returns the debug line: why nothing was sent, or what the server answered.
+// It must not carry the token, the URL, the origin or the input.
 async function sendEvent() {
   const { AI_DASHBOARD_URL: url, AI_DASHBOARD_TOKEN: token, AI_DASHBOARD_ORG: org = 'teamony-labs' } = process.env
-  if (!url || !token) return
+  const missing = [!url && 'AI_DASHBOARD_URL', !token && 'AI_DASHBOARD_TOKEN'].filter(Boolean)
+  if (missing.length) return `送らない: ${missing.join(' と ')} が無い`
   const input = JSON.parse(readFileSync(0, 'utf8'))
   const { hook_event_name: hook, session_id, cwd, transcript_path, prompt, source } = input
   let event = events.get(hook)
-  if (!event || typeof session_id !== 'string' || !session_id || typeof cwd !== 'string' || !cwd) return
+  if (!event) return '送らない: 入力の hook_event_name が対象の外'
+  if (typeof session_id !== 'string' || !session_id || typeof cwd !== 'string' || !cwd) {
+    return '送らない: 入力に session_id か cwd が無い'
+  }
   if (hook === 'SessionStart' && source === 'compact') event = 'compact'
   const at = Date.now()
 
@@ -115,15 +124,29 @@ async function sendEvent() {
     stdio: ['ignore', 'pipe', 'pipe'],
     timeout: 1000,
   }).trim()
+  step = 'git remote get-url origin の実行'
   const origin = git('remote', 'get-url', 'origin')
   const remote = /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([A-Za-z0-9-]+)\/([\w.-]+)$/.exec(origin)
-  if (!remote || remote[1].toLowerCase() !== org.toLowerCase()) return
+  const outside = `送らない: origin が対象の外（GitHub の ${org} の repo でない）`
+  if (!remote || remote[1].toLowerCase() !== org.toLowerCase()) return outside
   const repoName = remote[2].replace(/\.git$/, '')
-  if (!repoName || repoName === '.' || repoName === '..') return
-  const person = { email: git('config', 'user.email'), name: git('config', 'user.name') }
-  if (!person.email || !person.name) return
+  if (!repoName || repoName === '.' || repoName === '..') return outside
+  const config = key => {
+    step = `git config ${key} の実行`
+    try {
+      return git('config', key)
+    } catch (error) {
+      if (error.status === 1) return '' // The key is not set.
+      throw error
+    }
+  }
+  const person = { email: config('user.email'), name: config('user.name') }
+  const unnamed = ['email', 'name'].filter(key => !person[key]).map(key => 'user.' + key)
+  if (unnamed.length) return `送らない: git config の ${unnamed.join(' と ')} が無い`
+  step = 'git rev-parse --abbrev-ref HEAD の実行'
   const branch = git('rev-parse', '--abbrev-ref', 'HEAD')
   const app_version = /(?:^|[/_-])v(?:er)?(\d+\.\d+(?:\.\d+)?)(?![\d.])/i.exec(branch)?.[1]
+  step = '知らせの組み立て'
   const task = event === 'prompt' ? firstTask(session_id, prompt) : {}
   const startModel = hook === 'SessionStart' && typeof input.model === 'string' ? input.model : undefined
   const { model, toolVersion } = readTranscript(transcript_path, startModel)
@@ -141,19 +164,48 @@ async function sendEvent() {
     ...task,
   }
 
-  const response = await fetch(new URL('/api/events', url), {
+  step = 'AI_DASHBOARD_URL の読み取り'
+  const endpoint = new URL('/api/events', url)
+  step = '送信'
+  const response = await fetch(endpoint, {
     method: 'POST',
     headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
     body: JSON.stringify(body),
     redirect: 'error',
     signal: AbortSignal.timeout(2000),
   })
-  await response.body?.cancel()
+  const result = `${response.ok ? '送った' : '失敗: 受け付けられなかった'}（応答 ${response.status}）`
+  await response.body?.cancel().catch(() => {})
+  return result
 }
 
+// An exception message can quote the Authorization header or the URL, so use only names and codes.
+function describeFailure(error) {
+  if (step === '送信') {
+    try {
+      new Headers({ authorization: 'Bearer ' + process.env.AI_DASHBOARD_TOKEN })
+    } catch {
+      return '失敗: AI_DASHBOARD_TOKEN に HTTP ヘッダーに使えない文字がある'
+    }
+  }
+  const status = typeof error?.status === 'number' ? '終了コード ' + error.status : undefined
+  const code = [error?.cause?.code, error?.code].find(value => typeof value === 'string')
+  return `失敗: ${step}で例外（${[error?.name, code, status].filter(Boolean).join(' ')}）`
+}
+
+let outcome
 try {
-  await sendEvent()
-} catch {
+  outcome = await sendEvent()
+} catch (error) {
   // A failed notification must never interfere with Claude Code.
+  outcome = describeFailure(error)
+}
+if (process.env.AI_DASHBOARD_DEBUG === '1') {
+  try {
+    // writeSync finishes before process.exit, even on a pipe.
+    writeSync(2, `ai-dashboard: ${outcome.replace(/\s+/g, ' ')}\n`)
+  } catch {
+    // The reason is optional too.
+  }
 }
 process.exit(0)

@@ -12,7 +12,7 @@
 | 4 | 手元のフックから Worker と D1 へ送り、サーバで一覧を描く | この文書、`src/index.tsx`、`plugin/send-event.mjs` | Worker の受け口と D1 の行、プラグイン側、一覧のページを実装した |
 | 5 | この repo を Claude Code のプラグインの置き場にして配る | この文書、`.claude-plugin/marketplace.json` | プラグイン側を実装 |
 | 6 | 送るのは teamony-labs の repo の作業だけ | この文書、`plugin/send-event.mjs`、`src/events.ts` | プラグイン側を実装。Worker も外の repo を 400 で断る |
-| 7 | フックは5つの時点で非同期に送り、何も出力せず、必ず成功で終わる | この文書、`plugin/hooks/hooks.json` | プラグイン側を実装 |
+| 7 | フックは5つの時点で非同期に送り、何も出力せず、必ず成功で終わる | この文書、`plugin/hooks/hooks.json` | プラグイン側を実装。`AI_DASHBOARD_DEBUG=1` のときだけ標準エラーに理由を1行出す |
 | 8 | 送る欄と送らない欄 | この文書、`plugin/send-event.mjs`、`src/events.ts` | プラグイン側を実装。Worker が受ける形も実装した |
 | 9 | 状態は手元の時刻で一番新しい知らせで決め、鮮度はサーバの時刻で決める | `src/sessions.ts`、`migrations/0001_sessions.sql`、`src/page.tsx` | 実装した |
 | 10 | アプリの版はブランチ名から決まった形だけ拾う | この文書、`plugin/send-event.mjs` | プラグイン側を実装 |
@@ -117,6 +117,7 @@
 
 細部:
 
+- 環境変数 `AI_DASHBOARD_DEBUG` が `1` のときだけ、送らなかった理由、失敗の理由、応答の番号のどれかを標準エラーに1行書く。手で動かして原因を調べるためである。標準出力と終了コードは変えない。この行にはトークン、URL、`origin`、フックの入力を出さない。例外の文は `Authorization` ヘッダーや URL を丸ごと含むことがあるので出さず、段の名前、例外の種類、エラーコード、決まった言葉だけを出す（実装で決めた）。
 - スクリプトは Node（18 以上の `fetch`）の依存なしの `.mjs` 1本にする。チームの repo は全部 Node を使っている。
 - Esc で答えを止めたときは、どのフックも来ない。その作業は次の依頼か終わりの知らせまで「動いている」と出て、60分経つと「動いている（60分 知らせなし）」になる（決めたこと 9）。
 

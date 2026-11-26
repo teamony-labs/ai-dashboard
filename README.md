@@ -103,3 +103,38 @@ Claude Code で次のコマンドを実行します。
 
 Claude Code を開き直すと、`origin` が GitHub の `teamony-labs` を指す作業でフックが動きます。
 送信者には対象リポジトリの `git config user.email` と `git config user.name` が使われます。
+
+### 行が出ないときの確かめ方
+
+フックは失敗しても Claude Code の作業を止めないように、ふだんは何も出しません。
+`AI_DASHBOARD_DEBUG=1` を付けて手で動かすと、理由を標準エラーに1行出します。
+
+`settings.json` の `env` の値も確かめるため、`teamony-labs` の repo で Claude Code を開き、
+次の行を先頭の `!` ごと入力します。ふつうの端末には `settings.json` の `env` が届きません。
+
+```text
+! echo "{\"hook_event_name\":\"SessionEnd\",\"session_id\":\"manual-check\",\"cwd\":\"$PWD\"}" | AI_DASHBOARD_DEBUG=1 node ~/.claude/plugins/marketplaces/teamony-labs/plugin/send-event.mjs
+```
+
+このコマンドは本物の知らせを送ります。届くと、一覧に状態が「終了」の行が出ます。この行は12時間で一覧から消えます。
+
+出る行は `ai-dashboard: ` で始まります。
+
+| 出る行 | 確かめること |
+|---|---|
+| `送った（応答 200）` | 送信はできています。一覧のページを開いた先が `AI_DASHBOARD_URL` と同じか確かめます |
+| `送らない: AI_DASHBOARD_URL が無い`（`AI_DASHBOARD_TOKEN` も同じ） | 名前の出た値を `settings.json` の `env` に足し、Claude Code を開き直します |
+| `送らない: origin が対象の外…` | `git remote get-url origin` が GitHub の `teamony-labs` の repo を指すか確かめます |
+| `送らない: git config の user.name が無い`（`user.email` も同じ） | 名前の出た値を `git config` で設定します |
+| `送らない: 入力の…` `送らない: 入力に…` `失敗: 入力の読み取りで例外…` | 上のコマンドを1行のまま入力したか確かめます |
+| `失敗: git … の実行で例外…` | かっこの中が `ENOENT` なら Git が見つかりません。`ETIMEDOUT` なら Git が1秒で返っていません。終了コードが出たときは、同じ `git` のコマンドをその repo で打って確かめます |
+| `失敗: AI_DASHBOARD_TOKEN に HTTP ヘッダーに使えない文字がある` | 設定例の文が残っていないか、改行が混ざっていないかを確かめ、共有されたトークンに置き換えます |
+| `失敗: AI_DASHBOARD_URL の読み取りで例外…` | `https://` で始まる URL か確かめます |
+| `失敗: 送信で例外…` | `TimeoutError` は2秒で応答がありません。`ENOTFOUND` はホスト名が見つかりません。`ECONNREFUSED` は接続を断られました。どれでもなければ、`AI_DASHBOARD_URL` が `https://` で始まり、ユーザ名やパスワードを含まず、別の URL へ転送しないか確かめます |
+| `失敗: 受け付けられなかった（応答 401）` | トークンが違います |
+| `失敗: 受け付けられなかった（応答 400）` | Worker が知らせの形か repo を断りました。Worker の `AI_DASHBOARD_ORG` と手元の repo の持ち主を確かめます |
+| `失敗: 受け付けられなかった（応答 422）` | 手元の時計が12時間以上遅れていないか確かめます |
+| `失敗: 受け付けられなかった（応答 500）` | Worker 側の失敗です。Worker を置いた人に、秘密の `INGEST_TOKEN` と Worker のログを確かめてもらいます |
+
+何も出ずに終わるときは、プラグインが古いか、`AI_DASHBOARD_DEBUG=1` が付いていません。`/plugin` でプラグインを更新します。
+`node` がファイルを見つけられないときは、プラグインの入れ方の `/plugin marketplace add` が済んでいるか確かめます。
