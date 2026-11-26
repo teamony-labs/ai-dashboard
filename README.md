@@ -106,7 +106,9 @@ Claude Code を開き直すと、`origin` が GitHub の `teamony-labs` を指�
 
 ### 行が出ないときの確かめ方
 
-フックは失敗しても Claude Code の作業を止めないように、ふだんは何も出しません。
+Claude Code を開いたあとの最初の答えで Claude が ai-dashboard プラグインからの知らせを伝えたら、その理由を下の表で引きます。
+
+開いたとき以外のフックは、失敗しても Claude Code の作業を止めないように何も出しません。
 `AI_DASHBOARD_DEBUG=1` を付けて手で動かすと、理由を標準エラーに1行出します。
 
 `settings.json` の `env` の値も確かめるため、`teamony-labs` の repo で Claude Code を開き、

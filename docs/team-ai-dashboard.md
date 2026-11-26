@@ -12,7 +12,7 @@
 | 4 | 手元のフックから Worker と D1 へ送り、サーバで一覧を描く | この文書、`src/index.tsx`、`plugin/send-event.mjs` | Worker の受け口と D1 の行、プラグイン側、一覧のページを実装した |
 | 5 | この repo を Claude Code のプラグインの置き場にして配る | この文書、`.claude-plugin/marketplace.json` | プラグイン側を実装 |
 | 6 | 送るのは teamony-labs の repo の作業だけ | この文書、`plugin/send-event.mjs`、`src/events.ts` | プラグイン側を実装。Worker も外の repo を 400 で断る |
-| 7 | フックは5つの時点で非同期に送り、何も出力せず、必ず成功で終わる | この文書、`plugin/hooks/hooks.json` | プラグイン側を実装。`AI_DASHBOARD_DEBUG=1` のときだけ標準エラーに理由を1行出す |
+| 7 | フックは5つの時点で送り、開いたときだけ同期で送って送れなかった理由を Claude に渡し、必ず成功で終わる | この文書、`docs/startup-check.md`、`plugin/hooks/hooks.json`、`plugin/send-event.mjs` | プラグイン側を実装。`AI_DASHBOARD_DEBUG=1` のときだけ標準エラーに理由を1行出す |
 | 8 | 送る欄と送らない欄 | この文書、`plugin/send-event.mjs`、`src/events.ts` | プラグイン側を実装。Worker が受ける形も実装した |
 | 9 | 状態は手元の時刻で一番新しい知らせで決め、鮮度はサーバの時刻で決める | `src/sessions.ts`、`migrations/0001_sessions.sql`、`src/page.tsx` | 実装した |
 | 10 | アプリの版はブランチ名から決まった形だけ拾う | この文書、`plugin/send-event.mjs` | プラグイン側を実装 |
@@ -107,15 +107,15 @@
 
 理由: 題は「チームの」作業であり、各自の個人の作業の依頼の文を外へ出さないためである。組織の名前は `AI_DASHBOARD_ORG`（既定 `teamony-labs`）で替えられる。
 
-### 7. フックは5つの時点で非同期に送り、何も出力せず、必ず成功で終わる（2026-11-25）
+### 7. フックは5つの時点で送り、開いたときだけ同期で送って送れなかった理由を Claude に渡し、必ず成功で終わる（2026-11-25。2026-11-27 に改めた）
 
-フックは `SessionStart`、`UserPromptSubmit`、`Stop`、`StopFailure`、`SessionEnd` の5つに掛け、`hooks.json` で全部に `"async": true` を付ける。フックは標準出力に何も書かず、送るのを2秒で諦め、必ず終了コード 0 で終わる。落ちた知らせは送り直さない（Chief Engineer が決めた）。
+フックは `SessionStart`、`UserPromptSubmit`、`Stop`、`StopFailure`、`SessionEnd` の5つに掛ける。`SessionStart` のうち `compact` 以外（`matcher` が `startup|resume|clear|fork`）は `async` を付けずに同期で送り、`"timeout": 5` を付ける。`origin` が `AI_DASHBOARD_ORG` の repo を指す作業でそこで送れなかったときだけ、標準出力に `additionalContext` の JSON を1つ書き、理由を Claude に渡す。`compact` とほかの4つの時点は `"async": true` で非同期に送り、標準出力に何も書かない。どの時点も送るのを2秒で諦め、必ず終了コード 0 で終わる。落ちた知らせは送り直さない（Chief Engineer が決めた。開いたときの形は `docs/startup-check.md` の決めたこと 2〜7）。
 
-理由: `UserPromptSubmit` のフックが標準出力に書いたものは、Claude への依頼に足される。`async` でないフックは、打つたびに Claude Code を待たせる。ダッシュボードが落ちても、Claude Code の作業は止めない。`StopFailure` は API エラーで答えが終わったときに来る。これが無いと、その作業が「動いている」のまま残る。
+理由: `UserPromptSubmit` のフックが標準出力に書いたものは、Claude への依頼に足される。`async` でないフックは、打つたびに Claude Code を待たせる。開いたときの同期の `SessionStart` は入力を待たせず、Claude の最初の答えだけがその終わりを待つ。そのため、開いたときだけ同期にして、送れなかった理由を最初の答えに間に合わせる。ダッシュボードが落ちても、Claude Code の作業は止めない。`StopFailure` は API エラーで答えが終わったときに来る。これが無いと、その作業が「動いている」のまま残る。
 
 捨てた案: 切り離した子プロセスに送らせる案。`async` があれば要らず、子の出力を向け直し忘れると Claude Code が最大10秒待つ。ツールを使うたびに送る案（`PostToolUse`）は、「動いている」の確かさは上がるが、送る数が数十倍になる。
 
-覆した（2026-11-27）: `SessionStart` のうち `compact` 以外は同期で送り、送れなかったときだけ Claude に理由を渡す形に改めた。`docs/startup-check.md` の決めたこと 2 と 7 による。この節と受け入れ条件 8 は、その実装の PR が書き直す。
+改めた（2026-11-27）: 初めは5つの時点を全部非同期にし、何も出力しなかった。送れていないことに本人が気づけないので、`SessionStart` のうち `compact` 以外を同期にし、送れなかったときだけ Claude に理由を渡す形に改めた。`docs/startup-check.md` の決めたこと 2 と 7 による。
 
 細部:
 
@@ -252,7 +252,7 @@ Worker は vitest と `@cloudflare/vitest-plugin`（aws-td の `log-api` と同�
 5. 守り。トークンの無い `POST /api/events` は 401、パスワードの無い `GET /` は 401、teamony-labs の外の `repo` は 400。証拠は `pnpm test`。
 6. ページ。Basic 認証つきの `GET /` の HTML に、人、状態、repo、ブランチ、アプリの版、タスク、`Opus 5.5` の形のモデル、最後に動いた時刻と、ページの下の2つの数が出る。`/?auto=1` を開いても、開かれた日の数は増えない。`seen_at` から60分経った「動いている」の行は「60分 知らせなし」と出る。証拠は `pnpm test`。
 7. フックが送る中身。一時的な git の repo（`origin` が `git@github.com:teamony-labs/x.git`、ブランチ `feat/v0.6.25`）とトランスクリプトの見本（末尾の行に `version` が無い）で `UserPromptSubmit` の入力を与えると、手元の HTTP サーバが受ける JSON は決めたこと 8 の欄を持つ。`repo` は `teamony-labs/x`、`app_version` は `0.6.25`、`tool_version` は後ろから探した値になる。空行で始まる依頼では、最初の空でない行がタスクになる。80字の切り口をまたぐ `ghp_` の語も、`://u:pass@` のパスワードも `***` になる。証拠は `node --test plugin/test/` の出力。
-8. フックは邪魔をしない。`plugin/hooks/hooks.json` の5つのフックが全部 `"async": true` を持つ。標準出力は空で、終了コードは 0。送り先が応答しないときも、2.5秒以内に終わる。`origin` が teamony-labs の外なら何も送らない。証拠は `node --test plugin/test/`。
+8. フックは邪魔をしない。`plugin/hooks/hooks.json` の `SessionStart` のうち `matcher` が `startup|resume|clear|fork` の組は `async` を持たず、`timeout` が 5 である。`matcher` が `compact` の組と、ほかの4つの時点は `"async": true` を持つ。同期の組で送れたときと、ほかの時点では、標準出力は空である。同期の組で teamony-labs の repo から送れなかったときだけ、標準出力は `additionalContext` の JSON を1つ持つ。どの時点も終了コードは 0。送り先が応答しないときも、2.5秒以内に終わる。`origin` が teamony-labs の外なら何も送らず、何も出さない。証拠は `node --test plugin/test/`。
 9. 本物で通る（`manual`。オーナーが見る）。1台にプラグインを入れ、teamony-labs の repo で Claude Code を開いて依頼を打つ。5秒以内に一覧に行が出る。最初の答えが終わってから5秒以内に、モデルと Claude Code の版が入る。閉じると「終了」になる。`settings.json` の `env` がフックに届くことも、ここで確かめる。
 
 ## 価値の仮説
