@@ -34,8 +34,18 @@ export async function arrive(...evs: Ev[]) {
   }
 }
 
+/** `Authorization` for the viewers' shared password. The user name is not checked. */
+export const basic = (password: string, user = 'team') => `Basic ${btoa(`${user}:${password}`)}`
+
+/** GET with the viewers' password, or with none when `password` is null. */
+export function view(path: string, password: string | null = 'test-password') {
+  const headers: Record<string, string> = {}
+  if (password !== null) headers.authorization = basic(password)
+  return exports.default.fetch(`http://worker${path}`, { headers })
+}
+
 export async function sessions(): Promise<SessionView[]> {
-  const res = await exports.default.fetch('http://worker/api/sessions')
+  const res = await view('/api/sessions')
   if (res.status !== 200) throw new Error(`GET /api/sessions -> ${res.status}`)
   return ((await res.json()) as { sessions: SessionView[] }).sessions
 }
