@@ -2,6 +2,17 @@
   "hooks": {
     "SessionStart": [
       {
+        "matcher": "startup|resume|clear|fork",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/send-event.mjs\"",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "compact",
         "hooks": [
           {
             "type": "command",

@@ -3,6 +3,11 @@ import { createHash } from 'node:crypto'
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, writeFileSync, writeSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 
+// The whole hook ends within 2.5 seconds from the start of the process, so git and the request share one budget.
+const deadline = 2200
+// Gives up after `limit` milliseconds or at the deadline, whichever is sooner, and never waits without a limit.
+const within = limit => Math.max(1, Math.min(limit, Math.floor(deadline - performance.now())))
+
 const events = new Map([
   ['SessionStart', 'start'],
   ['UserPromptSubmit', 'prompt'],
@@ -101,13 +106,16 @@ function firstTask(sessionId, prompt) {
 
 // Only for the AI_DASHBOARD_DEBUG line, which says where an exception happened.
 let step = '入力の読み取り'
+// Only a SessionStart other than compact runs synchronously, so only it may tell Claude why nothing was sent.
+let opening = false
+// Set once origin is a repo of AI_DASHBOARD_ORG: elsewhere a failure is not worth telling.
+let eligible = false
+let sent = false
 
 // Returns the debug line: why nothing was sent, or what the server answered.
 // It must not carry the token, the URL, the origin or the input.
 async function sendEvent() {
   const { AI_DASHBOARD_URL: url, AI_DASHBOARD_TOKEN: token, AI_DASHBOARD_ORG: org = 'teamony-labs' } = process.env
-  const missing = [!url && 'AI_DASHBOARD_URL', !token && 'AI_DASHBOARD_TOKEN'].filter(Boolean)
-  if (missing.length) return `送らない: ${missing.join(' と ')} が無い`
   const input = JSON.parse(readFileSync(0, 'utf8'))
   const { hook_event_name: hook, session_id, cwd, transcript_path, prompt, source } = input
   let event = events.get(hook)
@@ -116,13 +124,14 @@ async function sendEvent() {
     return '送らない: 入力に session_id か cwd が無い'
   }
   if (hook === 'SessionStart' && source === 'compact') event = 'compact'
+  opening = hook === 'SessionStart' && event === 'start'
   const at = Date.now()
 
   const git = (...args) => execFileSync('git', args, {
     cwd,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
-    timeout: 1000,
+    timeout: within(1000),
   }).trim()
   step = 'git remote get-url origin の実行'
   const origin = git('remote', 'get-url', 'origin')
@@ -131,6 +140,10 @@ async function sendEvent() {
   if (!remote || remote[1].toLowerCase() !== org.toLowerCase()) return outside
   const repoName = remote[2].replace(/\.git$/, '')
   if (!repoName || repoName === '.' || repoName === '..') return outside
+  eligible = true
+  // Checked after origin, so that a missing setting is told only in the repos it matters for.
+  const missing = [!url && 'AI_DASHBOARD_URL', !token && 'AI_DASHBOARD_TOKEN'].filter(Boolean)
+  if (missing.length) return `送らない: ${missing.join(' と ')} が無い`
   const config = key => {
     step = `git config ${key} の実行`
     try {
@@ -172,9 +185,10 @@ async function sendEvent() {
     headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
     body: JSON.stringify(body),
     redirect: 'error',
-    signal: AbortSignal.timeout(2000),
+    signal: AbortSignal.timeout(within(2000)),
   })
-  const result = `${response.ok ? '送った' : '失敗: 受け付けられなかった'}（応答 ${response.status}）`
+  sent = response.ok
+  const result = `${sent ? '送った' : '失敗: 受け付けられなかった'}（応答 ${response.status}）`
   await response.body?.cancel().catch(() => {})
   return result
 }
@@ -199,6 +213,19 @@ try {
 } catch (error) {
   // A failed notification must never interfere with Claude Code.
   outcome = describeFailure(error)
+}
+if (opening && eligible && !sent) {
+  // The reason has no token, URL, origin or input, as for the AI_DASHBOARD_DEBUG line.
+  const reason = outcome.replace(/^(?:送らない|失敗): /, '').replace(/\s+/g, ' ')
+  const additionalContext = 'ai-dashboard プラグインからの知らせ: チームのダッシュボードにこの作業を送れていません。' +
+    `理由は「${reason}」です。` +
+    '最初の答えの頭で、このことを利用者に1〜2文で伝え、この repo ではなく ai-dashboard の README の「行が出ないときの確かめ方」で理由を引くよう案内してください。' +
+    '直すための作業は、利用者に頼まれない限りしないでください。依頼された作業はそのまま進めてください。'
+  try {
+    writeSync(1, JSON.stringify({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext } }) + '\n')
+  } catch {
+    // Telling Claude is optional; the hook still ends with 0.
+  }
 }
 if (process.env.AI_DASHBOARD_DEBUG === '1') {
   try {

@@ -3,7 +3,7 @@ import { execFile, execFileSync } from 'node:child_process'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
@@ -54,7 +54,8 @@ async function fixture(t) {
     return new Promise(resolve => server.close(resolve))
   })
 
-  async function run(hook, extra = {}, env = {}) {
+  // Resolves with what the hook wrote to stdout and stderr, and how long it took.
+  async function exec(hook, extra = {}, env = {}) {
     const input = {
       hook_event_name: hook,
       session_id: 'session-fixture',
@@ -62,6 +63,7 @@ async function fixture(t) {
       cwd,
       ...extra,
     }
+    const started = performance.now()
     return new Promise((resolve, reject) => {
       const child = execFile(process.execPath, [script], {
         timeout: 2500,
@@ -77,10 +79,9 @@ async function fixture(t) {
       }, (error, stdout, stderr) => {
         try {
           assert.ifError(error)
-          assert.equal(stdout, '')
           // Only a hook run with AI_DASHBOARD_DEBUG=1 may write to stderr.
           if (env.AI_DASHBOARD_DEBUG !== '1') assert.equal(stderr, '')
-          resolve(stderr)
+          resolve({ stdout, stderr, elapsed: performance.now() - started })
         } catch (failure) {
           reject(failure)
         }
@@ -89,8 +90,14 @@ async function fixture(t) {
       child.stdin.end(typeof extra === 'string' ? extra : JSON.stringify(input))
     })
   }
+  async function run(hook, extra, env) {
+    const { stdout, stderr } = await exec(hook, extra, env)
+    assert.equal(stdout, '')
+    return stderr
+  }
   return {
     git,
+    exec,
     run,
     requests,
     hang: () => { respond = false },
@@ -155,18 +162,11 @@ test('redacts the whole URL password when it contains @', async t => {
   }
 })
 
-test('A8 registers five async commands and sends each event silently', async t => {
+test('A8 registers the five events and sends each event silently', async t => {
   const manifest = JSON.parse(await readFile(new URL('../hooks/hooks.json', import.meta.url)))
   assert.deepEqual(Object.keys(manifest.hooks).sort(), Object.keys(events).sort())
   const { run, requests } = await fixture(t)
   for (const [hook, event] of Object.entries(events)) {
-    assert.deepEqual(manifest.hooks[hook], [{
-      hooks: [{
-        type: 'command',
-        command: 'node "${CLAUDE_PLUGIN_ROOT}/send-event.mjs"',
-        async: true,
-      }],
-    }])
     await run(hook, hook === 'SessionStart' ? { model: 'start-model' } : {})
     const body = requests.at(-1).body
     assert.equal(body.event, event)
@@ -304,4 +304,127 @@ test('AI_DASHBOARD_DEBUG=1 writes one reason line without the token; otherwise s
   await check('失敗: 受け付けられなかった（応答 401）')
   hang()
   await check('失敗: 送信で例外（TimeoutError）')
+})
+
+// docs/startup-check.md: a SessionStart other than compact runs synchronously and tells Claude why nothing was sent.
+const notice = 'ai-dashboard プラグインからの知らせ'
+const section = '行が出ないときの確かめ方'
+
+// Asserts that stdout is exactly one SessionStart additionalContext and returns the text.
+function context(stdout) {
+  const output = JSON.parse(stdout)
+  assert.deepEqual(Object.keys(output), ['hookSpecificOutput'])
+  assert.deepEqual(Object.keys(output.hookSpecificOutput).sort(), ['additionalContext', 'hookEventName'])
+  assert.equal(output.hookSpecificOutput.hookEventName, 'SessionStart')
+  const text = output.hookSpecificOutput.additionalContext
+  assert.ok(text.startsWith(notice), text)
+  assert.ok(text.includes(section), text)
+  return text
+}
+
+test('S1 says nothing when the start event is sent', async t => {
+  const { exec, requests } = await fixture(t)
+  for (const source of ['startup', 'resume', 'clear', 'fork']) {
+    const { stdout } = await exec('SessionStart', { source })
+    assert.equal(stdout, '')
+  }
+  assert.deepEqual(requests.map(({ body }) => body.event), ['start', 'start', 'start', 'start'])
+})
+
+test('S2 tells Claude when the server refuses the start event', async t => {
+  const { exec, requests, answer } = await fixture(t)
+  answer(401)
+  for (const source of ['startup', 'resume', 'clear', 'fork']) {
+    const { stdout } = await exec('SessionStart', { source })
+    const text = context(stdout)
+    assert.ok(text.includes('理由は「受け付けられなかった（応答 401）」です。'), text)
+  }
+  assert.equal(requests.length, 4)
+})
+
+test('S3 tells a token unusable in a header without the token or the URL', async t => {
+  const { exec, requests } = await fixture(t)
+  // An environment variable cannot carry NUL, so a newline and CR stand for the control characters.
+  for (const token of ['secret-token-ここに入れる', 'secret-token\nnext', 'secret-token\r\nnext']) {
+    const url = 'http://127.0.0.1:9'
+    const { stdout } = await exec('SessionStart', { source: 'startup' }, { AI_DASHBOARD_TOKEN: token, AI_DASHBOARD_URL: url })
+    const text = context(stdout)
+    assert.ok(text.includes('理由は「AI_DASHBOARD_TOKEN に HTTP ヘッダーに使えない文字がある」です。'), text)
+    for (const secret of ['secret-token', 'next', 'ここに入れる', '127.0.0.1', 'http']) {
+      assert.ok(!stdout.includes(secret), secret)
+    }
+  }
+  assert.equal(requests.length, 0)
+})
+
+test('S4 ends within 2.5 seconds when the server does not answer', async t => {
+  const { exec, hang } = await fixture(t)
+  hang()
+  const { stdout, elapsed } = await exec('SessionStart', { source: 'startup' })
+  assert.ok(elapsed < 2500, `${elapsed} ms`)
+  assert.ok(context(stdout).includes('理由は「送信で例外（TimeoutError）」です。'))
+})
+
+test('S4 ends within 2.5 seconds with a slow git and a server that does not answer', async t => {
+  const { exec, hang } = await fixture(t)
+  hang()
+  const bin = await mkdtemp(join(tmpdir(), 'dashboard-slow-git-'))
+  t.after(() => rm(bin, { recursive: true, force: true }))
+  const git = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim()
+  const PATH = `${bin}${delimiter}${process.env.PATH}`
+  for (const [delay, reason] of [['0.4', /送信で例外（TimeoutError）/], ['0.65', /例外（(?:TimeoutError|Error ETIMEDOUT)）/]]) {
+    await writeFile(join(bin, 'git'), `#!/bin/sh\nsleep ${delay}\nexec "${git}" "$@"\n`, { mode: 0o755 })
+    const { stdout, elapsed } = await exec('SessionStart', { source: 'startup' }, { PATH })
+    assert.ok(elapsed < 2500, `${delay} s: ${elapsed} ms`)
+    assert.match(context(stdout), reason)
+  }
+})
+
+test('S5 is silent outside the org and tells a missing setting inside it', async t => {
+  const { git, exec, run, requests } = await fixture(t)
+  const unset = { AI_DASHBOARD_URL: '', AI_DASHBOARD_TOKEN: '' }
+  for (const origin of ['https://github.com/other/x.git', 'git@github.com:teamony-labs-other/x.git']) {
+    git('remote', 'set-url', 'origin', origin)
+    await run('SessionStart', { source: 'startup' }, unset)
+    await run('SessionStart', { source: 'startup' }, { AI_DASHBOARD_TOKEN: '' })
+    await run('SessionStart', { source: 'startup' })
+  }
+  git('remote', 'remove', 'origin')
+  await run('SessionStart', { source: 'startup' }, unset)
+  git('remote', 'add', 'origin', 'https://github.com/teamony-labs/x')
+  // Claude Code makes the input, so a person cannot fix a wrong one.
+  await run('SessionStart', 'not JSON', unset)
+  await run('SessionStart', { source: 'startup', session_id: '' }, unset)
+  assert.equal(requests.length, 0)
+
+  for (const [env, reason] of [
+    [{ AI_DASHBOARD_URL: '' }, 'AI_DASHBOARD_URL が無い'],
+    [{ AI_DASHBOARD_TOKEN: '' }, 'AI_DASHBOARD_TOKEN が無い'],
+    [unset, 'AI_DASHBOARD_URL と AI_DASHBOARD_TOKEN が無い'],
+  ]) {
+    const { stdout } = await exec('SessionStart', { source: 'startup' }, env)
+    assert.ok(context(stdout).includes(`理由は「${reason}」です。`))
+  }
+  assert.equal(requests.length, 0)
+})
+
+test('S6 the other events stay silent even when the server refuses them', async t => {
+  const { run, requests, answer } = await fixture(t)
+  answer(401)
+  await run('SessionStart', { source: 'compact' })
+  for (const hook of ['UserPromptSubmit', 'Stop', 'StopFailure', 'SessionEnd']) await run(hook)
+  await run('Stop', {}, { AI_DASHBOARD_TOKEN: '' })
+  assert.deepEqual(requests.map(({ body }) => body.event), ['compact', 'prompt', 'stop', 'stop', 'end'])
+})
+
+test('S7 runs SessionStart synchronously except compact and the other events asynchronously', async () => {
+  const manifest = JSON.parse(await readFile(new URL('../hooks/hooks.json', import.meta.url)))
+  const command = 'node "${CLAUDE_PLUGIN_ROOT}/send-event.mjs"'
+  assert.deepEqual(manifest.hooks.SessionStart, [
+    { matcher: 'startup|resume|clear|fork', hooks: [{ type: 'command', command, timeout: 5 }] },
+    { matcher: 'compact', hooks: [{ type: 'command', command, async: true }] },
+  ])
+  for (const hook of Object.keys(events).filter(hook => hook !== 'SessionStart')) {
+    assert.deepEqual(manifest.hooks[hook], [{ hooks: [{ type: 'command', command, async: true }] }])
+  }
 })
