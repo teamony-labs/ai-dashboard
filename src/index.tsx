@@ -5,7 +5,7 @@ import { timingSafeEqual } from 'hono/utils/buffer'
 import { parseEvent } from './events'
 import { SessionsPage } from './page'
 import { renderer } from './renderer'
-import { applyEvent, deleteStale, listSessions } from './sessions'
+import { deleteStale, listSessions, prepareEvent } from './sessions'
 import { deleteOldUsage, recordSender, recordView, usage } from './usage'
 
 export type Bindings = {
@@ -62,9 +62,12 @@ app.post(
     const parsed = parseEvent(body, c.env.AI_DASHBOARD_ORG || DEFAULT_ORG)
     if (!parsed.ok) return c.json({ error: parsed.error }, 400)
     const now = Date.now()
-    const result = await applyEvent(c.env.DB, parsed.event, now)
-    if (result === 'too_old') return c.json({ error: 'at is 12 hours old or older' }, 422)
-    if (parsed.event.person_email) await recordSender(c.env.DB, parsed.event.person_email, now)
+    const apply = prepareEvent(c.env.DB, parsed.event, now)
+    if (apply === 'too_old') return c.json({ error: 'at is 12 hours old or older' }, 422)
+    // One batch is one transaction: the row and the sender count commit together,
+    // because the hook never resends an event that failed.
+    const email = parsed.event.person_email
+    await c.env.DB.batch(email ? [apply, recordSender(c.env.DB, email, now)] : [apply])
     return c.json({ ok: true })
   },
 )

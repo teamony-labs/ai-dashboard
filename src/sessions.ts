@@ -77,16 +77,17 @@ ON CONFLICT (session_id) DO UPDATE SET
   task_at   = CASE WHEN ${TAKES_TASK} THEN ?3 ELSE sessions.task_at END
 `
 
-export type ApplyResult = 'applied' | 'too_old'
-
-/** Applies one event at server time `now` (ms). */
-export async function applyEvent(db: D1Database, e: IngestEvent, now: number): Promise<ApplyResult> {
+/**
+ * The statement that applies one event at server time `now` (ms), or 'too_old'.
+ * Callers may run it in a batch with other writes, so they commit together.
+ */
+export function prepareEvent(db: D1Database, e: IngestEvent, now: number): D1PreparedStatement | 'too_old' {
   // Refuse events whose own stamp is already 12 hours old by the Worker's clock,
   // so a late event cannot bring back a row the cron has deleted.
   if (e.at <= now - FRESH_MS) return 'too_old'
   const state = e.event === 'compact' ? null : STATE[e.event]
   const taskKind: TaskKind | null = e.task_kind ?? null
-  await db
+  return db
     .prepare(UPSERT)
     .bind(
       e.session_id,
@@ -106,8 +107,6 @@ export async function applyEvent(db: D1Database, e: IngestEvent, now: number): P
       taskKind === null ? null : (e.task ?? null),
       taskKind,
     )
-    .run()
-  return 'applied'
 }
 
 export type SessionView = {

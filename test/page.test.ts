@@ -3,7 +3,7 @@
 import { createExecutionContext } from 'cloudflare:test'
 import { env } from 'cloudflare:workers'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { HOUR, T0, arrive, basic, post, runCron, setNow, view } from './helpers'
+import { HOUR, T0, arrive, basic, post, rowsInD1, runCron, setNow, view } from './helpers'
 
 const MIN = 60 * 1000
 const DAY = 24 * HOUR
@@ -227,6 +227,19 @@ describe('A6: the two numbers at the bottom', () => {
     expect((await post({ session_id: 'old', event: 'start', at: T0 - 12 * HOUR, person: { email: 'c@example.com' } })).status).toBe(422)
     expect((await post({ session_id: 'out', event: 'start', at: T0, repo: 'someone/x', person: { email: 'd@example.com' } })).status).toBe(400)
     expect(footer(await page('/?auto=1'))).toContain('直近7日に送ってきた人: 0人')
+  })
+
+  it('when the sender count fails, the row is not written either', async () => {
+    await env.DB.prepare(
+      "CREATE TRIGGER fail_sender BEFORE INSERT ON daily_senders WHEN NEW.email = 'boom@example.com' BEGIN SELECT RAISE(ABORT, 'boom'); END",
+    ).run()
+    try {
+      const res = await post({ session_id: 'boom', event: 'start', at: T0, person: { email: 'boom@example.com' } })
+      expect(res.status).toBe(500)
+      expect(await rowsInD1('boom')).toBe(0)
+    } finally {
+      await env.DB.prepare('DROP TRIGGER fail_sender').run()
+    }
   })
 
   it('the cron deletes usage rows older than 30 days', async () => {

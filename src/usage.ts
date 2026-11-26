@@ -10,12 +10,11 @@ export const dayOf = (now: number) => new Date(now + JST_MS).toISOString().slice
 /** Usage rows are kept for this many days, today included. */
 export const KEEP_DAYS = 30
 
-/** Counts the member who sent an accepted event today. */
-export async function recordSender(db: D1Database, email: string, now: number) {
-  await db
+/** The statement that counts the member who sent an accepted event today. */
+export function recordSender(db: D1Database, email: string, now: number): D1PreparedStatement {
+  return db
     .prepare('INSERT OR IGNORE INTO daily_senders (day, email) VALUES (?1, ?2)')
     .bind(dayOf(now), email.toLowerCase())
-    .run()
 }
 
 /** Counts today as a day the page was opened. */
