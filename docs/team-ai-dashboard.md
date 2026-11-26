@@ -9,17 +9,17 @@
 | 1 | 「バージョン」は AI の道具とモデルの版と、取れればアプリの版 | この文書 | まだ実装していない |
 | 2 | 最初は Claude Code の作業だけを、終わって12時間まで一覧に出す | この文書 | まだ実装していない |
 | 3 | タスクは最初の依頼の1行目の80字まで。伏せ字にし、12時間で消す（D1 の控えは7日残る） | この文書、`plugin/send-event.mjs`、`src/sessions.ts` | フックの伏せ字と抜粋を実装。Worker は行と一緒に12〜13時間で消す |
-| 4 | 手元のフックから Worker と D1 へ送り、サーバで一覧を描く | この文書、`src/index.tsx`、`plugin/send-event.mjs` | Worker の受け口と D1 の行、プラグイン側を実装した。一覧のページはまだ |
+| 4 | 手元のフックから Worker と D1 へ送り、サーバで一覧を描く | この文書、`src/index.tsx`、`plugin/send-event.mjs` | Worker の受け口と D1 の行、プラグイン側、一覧のページを実装した |
 | 5 | この repo を Claude Code のプラグインの置き場にして配る | この文書、`.claude-plugin/marketplace.json` | プラグイン側を実装 |
 | 6 | 送るのは teamony-labs の repo の作業だけ | この文書、`plugin/send-event.mjs`、`src/events.ts` | プラグイン側を実装。Worker も外の repo を 400 で断る |
 | 7 | フックは5つの時点で非同期に送り、何も出力せず、必ず成功で終わる | この文書、`plugin/hooks/hooks.json` | プラグイン側を実装 |
 | 8 | 送る欄と送らない欄 | この文書、`plugin/send-event.mjs`、`src/events.ts` | プラグイン側を実装。Worker が受ける形も実装した |
-| 9 | 状態は手元の時刻で一番新しい知らせで決め、鮮度はサーバの時刻で決める | `src/sessions.ts`、`migrations/0001_sessions.sql` | 実装した。60分 知らせなしの表示は一覧のページでまだ |
+| 9 | 状態は手元の時刻で一番新しい知らせで決め、鮮度はサーバの時刻で決める | `src/sessions.ts`、`migrations/0001_sessions.sql`、`src/page.tsx` | 実装した |
 | 10 | アプリの版はブランチ名から決まった形だけ拾う | この文書、`plugin/send-event.mjs` | プラグイン側を実装 |
-| 11 | 一覧は1ページで、30秒ごとに読み直す | この文書 | まだ実装していない |
-| 12 | 見る側は共有パスワード、送る側は共有トークンで守る | この文書、`src/index.tsx` | 送る側を実装した。見る側はまだ |
+| 11 | 一覧は1ページで、30秒ごとに読み直す | この文書、`src/page.tsx`、`src/renderer.tsx` | 実装した |
+| 12 | 見る側は共有パスワード、送る側は共有トークンで守る | この文書、`src/index.tsx` | 実装した |
 | 13 | チームの Cloudflare アカウントに置き、最初の deploy と秘密はオーナーが打つ | この文書、`README.md` | Worker の置き方を README に書いた。まだ置いていない |
-| 14 | ページの下に使われ方の数を2つ出す | この文書 | まだ実装していない |
+| 14 | ページの下に使われ方の数を2つ出す | この文書、`src/usage.ts`、`migrations/0002_usage.sql` | 実装した |
 | 15 | テストは Worker を miniflare の D1 で、フックを node:test で確かめる | この文書、`vitest.config.ts`、`plugin/test/` | Worker とフックのテストを実装した |
 
 ## 問題
@@ -195,6 +195,11 @@ Worker は、知らせが届いた順でなく、手元の時刻 `at` で一番�
 
 捨てた案: Cloudflare Access で見る人をメールで確かめる案。守りは強いが、Zero Trust の登録という新しいサービスの設定が要る。あとから足しても Worker のコードはほぼ変わらない。人ごとのトークンの案は、配る手間が3倍になる。
 
+細部（実装で決めた）:
+
+- Basic 認証のユーザ名は確かめない。パスワードだけを `VIEW_PASSWORD` と比べる。共有するのはパスワード1つだからである。
+- `VIEW_PASSWORD` が置かれていないとき、`GET /` と `GET /api/sessions` は 500 を返して何も見せない。送る側の `INGEST_TOKEN` と同じく、閉じた側に倒す。
+
 ### 13. チームの Cloudflare アカウントに置き、最初の deploy と秘密はオーナーが打つ（2026-11-25）
 
 置き場は、aws-td の `log-api` が動いているのと同じ Cloudflare アカウントの `workers.dev` にする。D1 は `ai-dashboard` を1つ作る。D1 の作成、秘密の設定（`VIEW_PASSWORD`、`INGEST_TOKEN`）、最初の `wrangler deploy` はオーナーが手で打つ。担当は手順を README に書く（Chief Engineer が決めた）。
@@ -208,6 +213,13 @@ Worker は、知らせが届いた順でなく、手元の時刻 `at` で一番�
 理由: 価値の仮説を、オーナーが目で読める数で確かめるためである。
 
 細部: 30秒ごとの自動の読み直し（`/?auto=1`）は開かれた数に数えない。数えると、開いたままのタブ1つで毎日「開かれた日」になる。
+
+細部（実装で決めた）:
+
+- 日は日本の時刻で区切る。チームが日本にいるためである。「直近7日」は今日を含む7日である。
+- 送ってきた人は、受けた知らせ（400 と 422 で断ったものを除く）の `person.email` を小文字にして数える。`email` の無い知らせは数えない。
+- パスワードが違って 401 になった `GET /` は、開かれた日に数えない。
+- cron が、今日を含む30日より古い日の行を消す。
 
 ### 15. テストは Worker を miniflare の D1 で、フックを node:test で確かめる（2026-11-25）
 
