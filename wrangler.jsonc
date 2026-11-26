@@ -9,7 +9,7 @@
     {
       "binding": "DB",
       "database_name": "ai-dashboard",
-      // Add "database_id" here after `wrangler d1 create ai-dashboard` (see README).
+      "database_id": "24fd6e69-139f-4f59-b5fa-105d1de94219",
       "migrations_dir": "migrations"
     }
   ],
