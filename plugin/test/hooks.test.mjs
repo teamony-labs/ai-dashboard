@@ -35,6 +35,7 @@ async function fixture(t) {
 
   const requests = []
   let respond = true
+  let status = 204
   const server = createServer(async (req, res) => {
     const chunks = []
     for await (const chunk of req) chunks.push(chunk)
@@ -45,7 +46,7 @@ async function fixture(t) {
       type: req.headers['content-type'],
       body: JSON.parse(Buffer.concat(chunks).toString()),
     })
-    if (respond) res.writeHead(204).end()
+    if (respond) res.writeHead(status).end()
   })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   t.after(() => {
@@ -61,7 +62,7 @@ async function fixture(t) {
       cwd,
       ...extra,
     }
-    await new Promise((resolve, reject) => {
+    return new Promise((resolve, reject) => {
       const child = execFile(process.execPath, [script], {
         timeout: 2500,
         env: {
@@ -70,14 +71,16 @@ async function fixture(t) {
           AI_DASHBOARD_TOKEN: 'test-token',
           AI_DASHBOARD_ORG: 'teamony-labs',
           CLAUDE_PLUGIN_DATA: join(cwd, 'plugin-data'),
+          AI_DASHBOARD_DEBUG: undefined,
           ...env,
         },
       }, (error, stdout, stderr) => {
         try {
           assert.ifError(error)
           assert.equal(stdout, '')
-          assert.equal(stderr, '')
-          resolve()
+          // Only a hook run with AI_DASHBOARD_DEBUG=1 may write to stderr.
+          if (env.AI_DASHBOARD_DEBUG !== '1') assert.equal(stderr, '')
+          resolve(stderr)
         } catch (failure) {
           reject(failure)
         }
@@ -86,7 +89,13 @@ async function fixture(t) {
       child.stdin.end(typeof extra === 'string' ? extra : JSON.stringify(input))
     })
   }
-  return { git, run, requests, hang: () => { respond = false } }
+  return {
+    git,
+    run,
+    requests,
+    hang: () => { respond = false },
+    answer: code => { status = code },
+  }
 }
 
 test('A7 sends only the event fields and redacts before taking 80 code points', async t => {
@@ -231,4 +240,68 @@ test('concurrent hooks claim one task and missing plugin data omits task', async
   await run('UserPromptSubmit', { session_id: 'no-data', prompt: 'Private prompt' }, { CLAUDE_PLUGIN_DATA: '' })
   assert.equal(requests.length, 3)
   assert.ok(!Object.hasOwn(requests[2].body, 'task'))
+})
+
+test('AI_DASHBOARD_DEBUG=1 writes one reason line without the token; otherwise silent', async t => {
+  const { git, run, requests, hang, answer } = await fixture(t)
+  async function check(reason, { hook = 'Stop', extra = {}, env = {} } = {}) {
+    // The git cases must not pick up the config of the person running the tests.
+    const base = { GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', ...env }
+    await run(hook, extra, base)
+    await run(hook, extra, { ...base, AI_DASHBOARD_DEBUG: '0' })
+    const stderr = await run(hook, extra, { ...base, AI_DASHBOARD_DEBUG: '1' })
+    assert.equal(stderr, `ai-dashboard: ${reason}\n`)
+  }
+  const outside = '送らない: origin が対象の外（GitHub の teamony-labs の repo でない）'
+
+  await check('送らない: AI_DASHBOARD_URL が無い', { env: { AI_DASHBOARD_URL: '' } })
+  await check('送らない: AI_DASHBOARD_TOKEN が無い', { env: { AI_DASHBOARD_TOKEN: '' } })
+  await check('送らない: AI_DASHBOARD_URL と AI_DASHBOARD_TOKEN が無い', {
+    env: { AI_DASHBOARD_URL: '', AI_DASHBOARD_TOKEN: '' },
+  })
+  await check('失敗: 入力の読み取りで例外（SyntaxError）', { extra: 'secret-input' })
+  await check('送らない: 入力の hook_event_name が対象の外', { hook: 'PostToolUse' })
+  await check('送らない: 入力に session_id か cwd が無い', { extra: { session_id: '' } })
+
+  git('remote', 'set-url', 'origin', 'https://user:secret-password@github.com/other/x.git')
+  await check(outside)
+  git('remote', 'set-url', 'origin', 'https://github.com/teamony-labs/..')
+  await check(outside)
+  git('remote', 'remove', 'origin')
+  await check('失敗: git remote get-url origin の実行で例外（Error 終了コード 2）')
+  git('remote', 'add', 'origin', 'https://github.com/teamony-labs/x')
+
+  git('config', '--unset', 'user.name')
+  await check('送らない: git config の user.name が無い')
+  git('config', '--unset', 'user.email')
+  await check('送らない: git config の user.email と user.name が無い')
+  git('config', 'user.email', '')
+  git('config', 'user.name', 'Test User')
+  await check('送らない: git config の user.email が無い')
+  git('config', 'user.email', 'test@example.test')
+
+  // The messages of these exceptions quote the token or the URL.
+  for (const token of ['secret-token-ここに入れる', 'secret-token\nnext']) {
+    await check('失敗: AI_DASHBOARD_TOKEN に HTTP ヘッダーに使えない文字がある', {
+      env: { AI_DASHBOARD_TOKEN: token },
+    })
+  }
+  await check('失敗: AI_DASHBOARD_URL の読み取りで例外（TypeError ERR_INVALID_URL）', {
+    env: { AI_DASHBOARD_URL: 'secret-url' },
+  })
+  await check('失敗: 送信で例外（TypeError）', {
+    env: { AI_DASHBOARD_URL: 'http://user:secret-password@127.0.0.1:9' },
+  })
+  const closed = createServer()
+  await new Promise(resolve => closed.listen(0, '127.0.0.1', resolve))
+  const closedUrl = `http://127.0.0.1:${closed.address().port}`
+  await new Promise(resolve => closed.close(resolve))
+  await check('失敗: 送信で例外（TypeError ECONNREFUSED）', { env: { AI_DASHBOARD_URL: closedUrl } })
+  assert.equal(requests.length, 0)
+
+  await check('送った（応答 204）')
+  answer(401)
+  await check('失敗: 受け付けられなかった（応答 401）')
+  hang()
+  await check('失敗: 送信で例外（TimeoutError）')
 })
