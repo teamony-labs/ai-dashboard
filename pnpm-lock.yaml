@@ -10,7 +10,7 @@ importers:
     dependencies:
       hono:
         specifier: ^4.13.16
-        version: 4.13.18
+        version: 4.13.22
     devDependencies:
       '@cloudflare/vite-plugin':
         specifier: ^1.44.0
@@ -723,8 +723,8 @@ packages:
     engines: {node: ^8.16.0 || ^10.6.0 || >=11.0.0}
     os: [darwin]
 
-  hono@4.13.18:
-    resolution: {integrity: sha512-H9q/E1XizaWstJxUW881dmLxEj+t/TrGGnyxINkm4+sK0qUwsMtFdo2BWI9Vs3cIS19MU6b6iCijoUoEf4f3DA==}
+  hono@4.13.22:
+    resolution: {integrity: sha512-wncKd5/40Pj8grx0RZ2fgNIicFEmVFwIHT5UFLTnphR8I6AQWFf9c2JoM6ZJ9g8y4pMzg3sNlCVNe0m2Yclg0Q==}
     engines: {node: '>=16.9.0'}
 
   js-tokens@4.0.0:
@@ -1576,7 +1576,7 @@ snapshots:
   fsevents@2.3.3:
     optional: true
 
-  hono@4.13.18: {}
+  hono@4.13.22: {}
 
   js-tokens@4.0.0: {}
 
